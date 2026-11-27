@@ -6,7 +6,7 @@
  * This example combines all protection strategies into a production-ready
  * configuration that defends against multiple attack vectors:
  *
- * - Brute Force (Fail2Ban + throttling)
+ * - Brute Force (Allow2Ban + throttling)
  * - DDoS/Rate Abuse (tiered rate limiting)
  * - Scanner Detection (User-Agent + path blocking)
  * - Path Traversal (pattern detection)
@@ -24,9 +24,13 @@ require __DIR__ . '/../vendor/autoload.php';
 use Flowd\Phirewall\Config;
 use Flowd\Phirewall\Config\DiagnosticsCounters;
 use Flowd\Phirewall\Config\DiagnosticsDispatcher;
+use Flowd\Phirewall\Http\RequestView;
 use Flowd\Phirewall\Http\TrustedProxyResolver;
 use Flowd\Phirewall\KeyExtractors;
+use Flowd\Phirewall\Matchers\KnownScannerMatcher;
 use Flowd\Phirewall\Middleware;
+use Flowd\Phirewall\Pattern\PatternEntry;
+use Flowd\Phirewall\Pattern\PatternKind;
 use Flowd\Phirewall\Store\InMemoryCache;
 use Nyholm\Psr7\Factory\Psr17Factory;
 use Nyholm\Psr7\Response;
@@ -75,15 +79,8 @@ echo "  - /health endpoint\n";
 $config->safelists->add('metrics', fn($req): bool => $req->getUri()->getPath() === '/metrics');
 echo "  - /metrics endpoint\n";
 
-$config->safelists->add('internal-ips', function ($req) use ($proxyResolver): bool {
-    $ip = $proxyResolver->resolve($req);
-    if ($ip === null) {
-        return false;
-    }
-
-    // Allow localhost and specific internal range
-    return $ip === '127.0.0.1' || str_starts_with($ip, '192.168.10.');
-});
+// Localhost and one internal range; ip() reads the client IP through the resolver set above.
+$config->safelists->ip('internal-ips', ['127.0.0.1', '192.168.10.0/24']);
 echo "  - Internal IP range (192.168.10.0/24)\n\n";
 
 // =============================================================================
@@ -92,43 +89,31 @@ echo "  - Internal IP range (192.168.10.0/24)\n\n";
 
 echo "Layer 2: Blocklists\n";
 
-// Scanner User-Agents
-$scanners = ['sqlmap', 'nikto', 'nmap', 'burp', 'dirbuster', 'wfuzz', 'nuclei'];
-$config->blocklists->add('scanner-ua', function ($req) use ($scanners): bool {
-    $ua = strtolower((string) $req->getHeaderLine('User-Agent'));
-    foreach ($scanners as $scanner) {
-        if (str_contains($ua, $scanner)) {
-            return true;
-        }
-    }
-
-    return false;
-});
-echo "  - Scanner User-Agents (" . count($scanners) . " patterns)\n";
+// Scanner User-Agents (built-in list)
+$config->blocklists->knownScanners('scanner-ua');
+echo "  - Scanner User-Agents (" . count(KnownScannerMatcher::DEFAULT_PATTERNS) . " patterns)\n";
 
 // Scanner paths
-$blockedPaths = ['/.svn', '/phpmyadmin', '/.env', '/phpinfo.php'];
-$config->blocklists->add('scanner-paths', function ($req) use ($blockedPaths): bool {
-    $path = strtolower((string) $req->getUri()->getPath());
-    // Match the .git directory itself, not paths that merely start with it (e.g. /.github).
-    if (preg_match('#/\.git($|/)#', $path) === 1) {
-        return true;
-    }
+// Pattern entries match the normalised path of both readings of the request.
+$scannerPaths = [
+    // The .git directory itself, not paths that merely start with it (e.g. /.github).
+    new PatternEntry(PatternKind::PATH_REGEX, '#/\.git($|/)#i'),
+    new PatternEntry(PatternKind::PATH_REGEX, '#^/(\.svn|phpmyadmin|\.env|phpinfo\.php)#i'),
+];
+$config->blocklists->patternBlocklist('scanner-paths', $scannerPaths);
+echo "  - Scanner paths (" . count($scannerPaths) . " patterns)\n";
 
-    foreach ($blockedPaths as $blockedPath) {
-        if (str_starts_with($path, $blockedPath)) {
+// Path traversal
+// targets(): path and query of the PSR-7 request, and REQUEST_URI when it differs
+// (a library or framework that resolves dot segments hides them from the PSR-7 path).
+$config->blocklists->add('path-traversal', function ($req): bool {
+    foreach (RequestView::of($req)->targets() as $target) {
+        if (preg_match('~\.\.[\\\\/]~', urldecode($target)) === 1) {
             return true;
         }
     }
 
     return false;
-});
-echo "  - Scanner paths (" . (count($blockedPaths) + 1) . " patterns)\n";
-
-// Path traversal
-$config->blocklists->add('path-traversal', function ($req): bool {
-    $input = urldecode($req->getUri()->getPath() . '?' . $req->getUri()->getQuery());
-    return preg_match('~\.\.[\\\\/]~', $input) === 1;
 });
 echo "  - Path traversal patterns\n\n";
 
@@ -148,7 +133,7 @@ echo "  - Path traversal patterns\n\n";
 echo "Layer 3: OWASP CRS - optional, install flowd/phirewall-preset-owasp-crs to enable\n";
 
 // =============================================================================
-// LAYER 4: FAIL2BAN (Brute force protection)
+// LAYER 4: FAIL2BAN & ALLOW2BAN
 // =============================================================================
 
 echo "Layer 4: Fail2Ban & Allow2Ban\n";
@@ -186,28 +171,26 @@ $config->throttles->add('global', limit: 200, period: 60);
 echo "  - Global: 200/min per IP\n";
 
 // Write operations
-$config->throttles->add('write-ops', limit: 50, period: 60, key: function ($req) use ($proxyResolver): ?string {
-    if (in_array($req->getMethod(), ['POST', 'PUT', 'PATCH', 'DELETE'])) {
-        return $proxyResolver->resolve($req);
-    }
-
-    return null;
-});
+// A scope restricts which requests count; keyless rules count per client IP.
+// methods() and paths() give both readings of the request, so a method or path that
+// only REQUEST_METHOD or REQUEST_URI names counts as well.
+$config->throttles->add('write-ops', limit: 50, period: 60,
+    scope: fn($req): bool => array_intersect(
+        array_map(strtoupper(...), RequestView::of($req)->methods()),
+        ['POST', 'PUT', 'PATCH', 'DELETE'],
+    ) !== [],
+);
 echo "  - Write ops: 50/min per IP\n";
 
 // Login endpoint
-$config->throttles->add('login', limit: 10, period: 60, key: function ($req) use ($proxyResolver): ?string {
-    if ($req->getUri()->getPath() === '/login') {
-        return $proxyResolver->resolve($req);
-    }
-
-    return null;
-});
+$config->throttles->add('login', limit: 10, period: 60,
+    scope: fn($req): bool => in_array('/login', RequestView::of($req)->paths(), true),
+);
 echo "  - Login: 10/min per IP\n";
 
-// Authenticated users (higher limit)
+// Per user, in addition to the per-IP limits (every throttle applies)
 $config->throttles->add('user', limit: 1000, period: 60, key: KeyExtractors::header('X-User-Id'));
-echo "  - Authenticated: 1000/min per user\n";
+echo "  - Per user: 1000/min\n";
 
 // Burst detection
 $config->throttles->add('burst', limit: 30, period: 5);
@@ -320,7 +303,7 @@ for ($i = 1; $i <= 7; ++$i) {
 echo "\n";
 
 // Rate limiting test
-echo "Rate Limiting Test (30 rapid requests from single IP):\n";
+echo "Rate Limiting Test (35 rapid requests from a single IP, burst limit 30/5s):\n";
 $ip = '10.20.30.40';
 $blocked = 0;
 for ($i = 1; $i <= 35; ++$i) {

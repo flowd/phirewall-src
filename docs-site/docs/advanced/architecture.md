@@ -37,6 +37,8 @@ Pass (200)
 
 Each evaluator returns either a `FirewallResult` (to short-circuit) or `null` (to continue to the next evaluator). If all evaluators return `null`, the request passes through to the application.
 
+When the `Config` is disabled, `decide()` returns a pass without running any evaluator. Otherwise, with `Config::inspectServerParameters(false)`, it sets the request attribute `phirewall.inspectServerParameters` to `false` (the `Middleware` does the same before calling it, so the handler gets that request). Every rule reads the request through `Flowd\Phirewall\Http\RequestView`: the PSR-7 values and, unless that attribute is `false`, the server parameters. See [Two Readings of a Request](/advanced/request-view).
+
 ## EvaluatorInterface
 
 Every evaluator implements a single method:

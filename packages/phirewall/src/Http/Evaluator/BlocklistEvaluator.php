@@ -25,7 +25,7 @@ final readonly class BlocklistEvaluator implements EvaluatorInterface
 
         foreach ($evaluationContext->config->blocklists->rules() as $blocklistRule) {
             $name = $blocklistRule->name();
-            $match = $this->matchWithClientIpResolver($blocklistRule->matcher(), $serverRequest, $defaultIpResolver);
+            $match = $this->matchWithClientIpResolver($blocklistRule->matcher(), $serverRequest, $defaultIpResolver, permissive: false);
             if ($match->isMatch()) {
                 $evaluationContext->dispatch(new BlocklistMatched($name, $serverRequest, $match));
 

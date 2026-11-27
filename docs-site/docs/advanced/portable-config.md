@@ -11,7 +11,7 @@ outline: deep
 - **diff and review it in git**, or
 - **share one ruleset across many apps, processes, or languages**
 
-…and then apply it onto a live [`Config`](/getting-started) with [`Config::with()`](/advanced/config-composition); the schema is pure data and never carries a cache. A `PortableConfig` is a [`ConfigLayer`](/advanced/config-composition), so it composes through the same `with()` call as any other layer. Closures are never serialized, so the surface is intentionally a safe, declarative subset (see [Not portable by design](#not-portable-by-design)).
+…and then apply it onto a live [`Config`](/getting-started) with [`Config::with()`](/advanced/config-composition); the schema is pure data and never carries a cache. Closures are never serialized, so the surface is intentionally a safe, declarative subset (see [Not portable by design](#not-portable-by-design)).
 
 ## Building and round-tripping
 
@@ -83,7 +83,7 @@ Everything `PortableConfig` can express today.
 | `filterHeaderRegex(name, pattern)` | header `name` matches the PCRE `pattern` |
 | `filterIp(ipsOrCidrs)` | the client IP is in the list (CIDR-aware, IPv4/IPv6), backed by `IpMatcher` |
 | `filterKnownScanners(patterns = null)` | the User-Agent matches a known scanner; `null` uses the curated default list, backed by `KnownScannerMatcher` |
-| `filterSuspiciousHeaders(requiredHeaders = null)` | a required browser header is missing; `null` uses the default set, backed by `SuspiciousHeadersMatcher` |
+| `filterSuspiciousHeaders(requiredHeaders = null)` | a required browser header is missing; `null` uses the default set, an empty list never matches, backed by `SuspiciousHeadersMatcher` |
 
 The path filters match the **normalised** path: percent-decoded once, dot-segments resolved, duplicate slashes collapsed. Exact and prefix values are normalised too, so `'/my%20file'` and `'/my file'` are the same rule. In a safelist, a path filter never matches an ambiguous path (dot-segments, encoded slashes, ...). See [Path Normalisation](/features/safelists-blocklists#path-normalisation).
 
@@ -138,6 +138,8 @@ Path kinds (and the path part of `REQUEST_REGEX`) match the normalised path, or 
 | `enableResponseHeaders()` | emit `X-Phirewall-*` headers |
 | `enableDiagnosticsHeaders()` | copy matcher-provided diagnostic headers onto blocked responses (`enableOwaspDiagnosticsHeader()` is a deprecated alias) |
 | `setFailOpen(bool)` | fail-open (default) vs fail-closed on backend errors |
+| `enableBlockOnSignalBan()` | replace the handler response with the blocked response when a post-handler signal bans, see [Request Context](/advanced/request-context) |
+| `inspectServerParameters(bool)` | whether rules read the server parameters next to the PSR-7 request (default: yes), see [Two Readings of a Request](/advanced/request-view) |
 | `setKeyPrefix(prefix)` | cache-key prefix |
 
 ## Rules in a database
@@ -145,6 +147,7 @@ Path kinds (and the path part of `REQUEST_REGEX`) match the normalised path, or 
 Pattern backends and the portable schema are the natural fit for a block catalogue you maintain *outside* code, e.g. a `blocked_patterns` table or a threat feed. Store the (ideally [signed](#signed-transport)) ruleset in your store, and on each request load it and build the `Config`. Changing the stored rules then takes effect on the next request, with no deploy:
 
 ```php
+use Flowd\Phirewall\Config;
 use Flowd\Phirewall\Http\Firewall;
 use Flowd\Phirewall\Portable\PortableConfig;
 
@@ -201,7 +204,7 @@ A few capabilities cannot be represented as pure data and are intentionally **ex
 | Trusted-bot reverse-DNS safelisting (`TrustedBotMatcher`) | needs live DNS resolution and an optional cache at request time |
 | OWASP Core Rule Set (`CoreRuleSetMatcher`, in `flowd/phirewall-preset-owasp-crs`) | a ruleset is parsed `SecRule` objects / rule files, not a small data blob |
 | File-backed lists (`fileIp`, `filePatternBackend`) | filesystem paths are environment-specific; the in-memory pattern backend is the portable equivalent |
-| Closure-driven dynamic throttle limits/periods, `$config->throttles->multi()` | limits/periods can be arbitrary PHP closures and cannot be serialized (express the multi-window case as several `throttles->add()` entries; `sliding` is supported) |
+| Closure-driven dynamic throttle limits/periods, `$config->throttles->multi()` | limits/periods can be arbitrary PHP closures and cannot be serialized (express the multi-window case as several `throttle()` entries; `sliding` is supported) |
 | Response factories, `ipResolver`, `discriminatorNormalizer` | these are closures / objects, not declarative data |
 
 ## Examples
@@ -212,5 +215,5 @@ A few capabilities cannot be represented as pure data and are intentionally **ex
 ## Related pages
 
 - [Config Composition](/advanced/config-composition) - layer a portable ruleset under environment and tenant overlays.
-- [Presets](/advanced/presets) - ready-made rule bundles, each defined as a `PortableConfig`.
+- [Presets](/advanced/presets) - ready-made rule bundles; the core presets are each a `PortableConfig`.
 - [Storage Backends](/features/storage) - the PSR-16 cache a `Config` needs.

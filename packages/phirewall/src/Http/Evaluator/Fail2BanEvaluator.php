@@ -99,7 +99,7 @@ final readonly class Fail2BanEvaluator implements EvaluatorInterface
 
             // Every filter match is blocked: the Nth match bans (Fail2BanBanned),
             // an earlier match blocks below the threshold (Fail2BanMatched).
-            $filterMatch = $this->matchWithClientIpResolver($candidate['rule']->filter(), $serverRequest, $defaultIpResolver);
+            $filterMatch = $this->matchWithClientIpResolver($candidate['rule']->filter(), $serverRequest, $defaultIpResolver, permissive: false);
             if ($filterMatch->isMatch()) {
                 $rule = $candidate['rule'];
                 $count = $this->incrementAndBanIfNeeded($rule, $candidate['normalizedKey'], $serverRequest, $evaluationContext, $filterMatch);

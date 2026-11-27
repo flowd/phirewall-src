@@ -6,6 +6,8 @@ namespace Flowd\Phirewall\Matchers;
 
 use Flowd\Phirewall\Config\MatchResult;
 use Flowd\Phirewall\Config\RequestMatcherInterface;
+use Flowd\Phirewall\Http\RequestView;
+use Flowd\Phirewall\Matchers\Support\Readings;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\SimpleCache\CacheInterface;
 
@@ -19,6 +21,14 @@ use Psr\SimpleCache\CacheInterface;
  *  4. Forward-confirm: resolve hostname -> IPs via gethostbynamel() and check any match.
  *  5. Match (allow) only when all checks pass.
  *
+ * Readings of User-Agent ({@see RequestView::headerLines()}): on a safelist, every
+ * reading has to name the bot that the PSR-7 request names. In a rule that
+ * restricts (blocklist, throttle scope, fail2ban, allow2ban or track filter), one
+ * reading that names a bot is enough; the bot of each reading is verified, one
+ * verification per hostname suffix. The evaluators pass the use
+ * ({@see ReadingsAware}); match() and matchWithResolver(), called directly, read
+ * the request as a safelist does.
+ *
  * Results are cached using PSR-16 (if provided) to avoid repeated DNS lookups
  * for the same IP. The default TTL is 86400 seconds (24 hours).
  *
@@ -29,7 +39,7 @@ use Psr\SimpleCache\CacheInterface;
  * triggers blocking DNS lookups (gethostbyaddr + gethostbynamel/dns_get_record).
  * In production, always provide a cache instance to avoid latency and DNS load.
  */
-final class TrustedBotMatcher implements RequestMatcherInterface, ClientIpResolverAware
+final class TrustedBotMatcher implements RequestMatcherInterface, ClientIpResolverAware, ReadingsAware
 {
     /**
      * Built-in verified search engine bots.
@@ -134,11 +144,47 @@ final class TrustedBotMatcher implements RequestMatcherInterface, ClientIpResolv
         });
     }
 
+    /**
+     * As a safelist: every reading of `User-Agent` has to name the bot.
+     */
     public function matchWithResolver(ServerRequestInterface $serverRequest, callable $defaultResolver): MatchResult
     {
-        $userAgent = strtolower($serverRequest->getHeaderLine('User-Agent'));
-        if ($userAgent === '') {
-            return MatchResult::noMatch();
+        return $this->matchReadings($serverRequest, $defaultResolver, true);
+    }
+
+    /**
+     * @internal Called by the evaluators ({@see ReadingsAware}).
+     */
+    public function matchReadings(ServerRequestInterface $serverRequest, callable $defaultResolver, bool $permissive): MatchResult
+    {
+        $userAgents = array_map(strtolower(...), RequestView::of($serverRequest)->headerLines('User-Agent'));
+
+        if ($permissive) {
+            // A safelist: the bot the PSR-7 request names has to be named by every reading.
+            $bot = $this->botNamedBy($userAgents[0]);
+            if ($bot === null) {
+                return MatchResult::noMatch();
+            }
+
+            $botUserAgent = strtolower($bot['ua']);
+            if (!Readings::match($userAgents, static fn(string $userAgent): bool => str_contains($userAgent, $botUserAgent), true)) {
+                return MatchResult::noMatch();
+            }
+
+            $candidates = [$bot];
+        } else {
+            // A rule that restricts: the bot of any reading, one verification per hostname suffix.
+            $candidates = [];
+            foreach ($userAgents as $userAgent) {
+                $bot = $this->botNamedBy($userAgent);
+                if ($bot !== null) {
+                    $candidates[strtolower($bot['hostname'])] ??= $bot;
+                }
+            }
+
+            if ($candidates === []) {
+                return MatchResult::noMatch();
+            }
         }
 
         $resolver = $this->ipResolver ?? $defaultResolver;
@@ -147,20 +193,34 @@ final class TrustedBotMatcher implements RequestMatcherInterface, ClientIpResolv
             return MatchResult::noMatch();
         }
 
-        foreach ($this->bots as $bot) {
-            if (!str_contains($userAgent, strtolower($bot['ua']))) {
-                continue;
+        foreach ($candidates as $candidate) {
+            if ($this->verifyBot($ip, $candidate['hostname'])) {
+                return MatchResult::matched('trusted_bot', ['bot_ua' => $candidate['ua'], 'bot_hostname' => $candidate['hostname']]);
             }
-
-            if ($this->verifyBot($ip, $bot['hostname'])) {
-                return MatchResult::matched('trusted_bot', ['bot_ua' => $bot['ua'], 'bot_hostname' => $bot['hostname']]);
-            }
-
-            // UA matched but verification failed — fake bot; do NOT safelist
-            return MatchResult::noMatch();
         }
 
+        // UA matched but verification failed — fake bot
         return MatchResult::noMatch();
+    }
+
+    /**
+     * The first bot of the list whose pattern the User-Agent contains.
+     *
+     * @return array{ua: string, hostname: string}|null
+     */
+    private function botNamedBy(string $userAgent): ?array
+    {
+        if ($userAgent === '') {
+            return null;
+        }
+
+        foreach ($this->bots as $bot) {
+            if (str_contains($userAgent, strtolower($bot['ua']))) {
+                return $bot;
+            }
+        }
+
+        return null;
     }
 
     private function verifyBot(string $ip, string $expectedHostnameSuffix): bool

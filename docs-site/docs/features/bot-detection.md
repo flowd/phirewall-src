@@ -12,7 +12,7 @@ The companion package [`flowd/phirewall-preset-bots`](/features/bot-presets) shi
 
 ## Known Scanner Blocking
 
-The `knownScanners()` method blocks requests whose User-Agent matches known attack tools and vulnerability scanners. It ships with a curated default list covering 24 tools (26 substring patterns, since Burp Suite and Metasploit each have two spellings).
+The `knownScanners()` method blocks requests whose User-Agent matches known attack tools and vulnerability scanners. It ships with a curated default list covering 24 tools (26 substring patterns, since Burp Suite and Metasploit each have two spellings). It reads the `User-Agent` header in [both readings of the request](/advanced/request-view), so a User-Agent the PSR-7 library dropped is still matched.
 
 ### Quick Setup
 
@@ -146,7 +146,7 @@ $config->blocklists->suspiciousHeaders('api-headers', [
 
 ### How It Works
 
-The matcher checks each required header in order. If **any** required header is missing (empty string), the request is blocked:
+The matcher checks each required header in order. If **any** required header is missing (empty string), the request is blocked. A header counts as sent when the PSR-7 request or the server parameters hold it ([both readings](/advanced/request-view)):
 
 ```text
 Browser (Accept + Accept-Language + Accept-Encoding) --> allowed
@@ -155,7 +155,7 @@ Bot (no browser headers at all) --> BLOCKED
 ```
 
 ::: warning
-Some legitimate clients may not send all standard headers: API clients, embedded browsers, privacy-focused tools, health-check probes, and webhooks from third-party services. Place this rule **after** safelists to ensure those clients can still pass through. Consider using `$config->safelists` to safelist known API paths or internal IPs before applying this check.
+Some legitimate clients may not send all standard headers: API clients, embedded browsers, privacy-focused tools, health-check probes, and webhooks from third-party services. Safelist rules are evaluated before blocklists, so safelist known API paths or internal IPs to let those clients pass.
 :::
 
 ## Trusted Bot Verification (rDNS)
@@ -222,7 +222,7 @@ The rDNS verification follows a strict four-step process:
    |-- crawl-66-249-66-1.googlebot.com -> 66.249.66.1 ✓
 ```
 
-Both IPv4 and IPv6 are supported. Forward confirmation uses both `gethostbynamel()` (A records) and `dns_get_record()` (AAAA records).
+The first bot whose pattern the User-Agent contains is the one verified; if it fails, the request does not match. The matcher reads [both readings](/advanced/request-view) of the `User-Agent`. On a safelist, every reading has to contain the pattern of the bot the PSR-7 request names. In a rule that restricts (blocklist, throttle scope, Fail2Ban / Allow2Ban filter, track), one reading that names a bot is enough: the bot of each reading is verified, one verification per hostname suffix, so readings that agree cost one verification and readings that name two bots up to two. Calling `match()` yourself reads the request as a safelist does. Both IPv4 and IPv6 are supported. Forward confirmation uses both `gethostbynamel()` (A records) and `dns_get_record()` (AAAA records).
 
 ### Built-In Verified Bots
 
@@ -270,7 +270,7 @@ $config->safelists->addRule(new SafelistRule('trusted-bots', new TrustedBotMatch
 Negative results use a shorter TTL so transient DNS failures recover quickly without permanently blocking a real bot.
 
 ::: warning
-Without a cache, **every request** with a bot-like User-Agent triggers blocking DNS lookups (`gethostbyaddr` + `gethostbynamel`/`dns_get_record`). This will significantly increase latency. Always pass a cache in production.
+Without a cache, **every request** with a bot-like User-Agent triggers blocking DNS lookups (`gethostbyaddr` + `gethostbynamel`/`dns_get_record`).
 :::
 
 ## Scanner Path Blocking
@@ -342,7 +342,7 @@ $config->blocklists->add('scanner-paths', function ($req): bool {
 //    coarse volume cap. Keep this cap well above the throttle limit below so
 //    it only catches sustained abuse, not a normal page load (one HTML
 //    document plus its assets is easily more than a handful of requests).
-//    (A Fail2Ban `fn($req) => true` filter would block every request from 0.8, so a
+//    (A Fail2Ban `fn($req) => true` filter would block every request, so a
 //    volume cap belongs in Allow2Ban.)
 $config->allow2ban->add('persistent-scanner',
     threshold: 600, period: 60, banSeconds: 86400,
@@ -353,14 +353,6 @@ $config->throttles->add('global',
     limit: 60, period: 60,
 );
 ```
-
-This layered approach ensures:
-- **Real search engine bots** pass through immediately (verified via rDNS)
-- **Known attack tools** are blocked at the blocklist layer
-- **Primitive scrapers** missing browser headers are blocked
-- **Scanner probes** to sensitive paths are blocked
-- **Persistent probers** that evade the above are banned by volume with [Allow2Ban](/features/fail2ban#allow2ban)
-- **All other traffic** is rate limited as a backstop
 
 ### Evaluation Order
 
@@ -405,14 +397,10 @@ ALLOW (pass to handler)
 
 2. **Verify before you safelist.** Never safelist bots based solely on their User-Agent. Always verify with rDNS by wiring `TrustedBotMatcher` on the safelist for search engine bots.
 
-3. **Always cache DNS lookups.** Pass a PSR-16 cache to `TrustedBotMatcher` to avoid blocking DNS calls on every request.
+3. **Don't rely on User-Agent alone.** Sophisticated attackers rotate User-Agents to look like browsers. Combine UA-based detection with header analysis, rate limiting, and [Fail2Ban](/features/fail2ban) for defense in depth.
 
-4. **Safelist before blocklist.** Place the `TrustedBotMatcher` safelist rule first so verified search engine bots pass through before `knownScanners()` or `suspiciousHeaders()` can block them.
+4. **Safelist your API clients.** If your application serves both browser and API traffic, safelist API paths or known client IPs before applying `suspiciousHeaders()`, since API clients typically don't send browser headers.
 
-5. **Don't rely on User-Agent alone.** Sophisticated attackers rotate User-Agents to look like browsers. Combine UA-based detection with header analysis, rate limiting, and [Fail2Ban](/features/fail2ban) for defense in depth.
+5. **Monitor false positives.** Use [events and logging](/advanced/observability) to track which rules are triggering and watch for false positives, especially with `suspiciousHeaders()`, which may catch some legitimate clients.
 
-6. **Safelist your API clients.** If your application serves both browser and API traffic, safelist API paths or known client IPs before applying `suspiciousHeaders()`, since API clients typically don't send browser headers.
-
-7. **Monitor false positives.** Use [events and logging](/advanced/observability) to track which rules are triggering and watch for false positives, especially with `suspiciousHeaders()`, which may catch some legitimate clients.
-
-8. **Combine with OWASP CRS.** For deep packet inspection beyond User-Agent matching, enable the [OWASP Core Rule Set](/features/owasp-crs) to detect SQL injection, XSS, and other attacks in request payloads.
+6. **Combine with OWASP CRS.** For deep packet inspection beyond User-Agent matching, enable the [OWASP Core Rule Set](/features/owasp-crs) to detect SQL injection, XSS, and other attacks in request payloads.

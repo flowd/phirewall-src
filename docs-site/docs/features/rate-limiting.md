@@ -20,7 +20,7 @@ The `key` argument on `add()`, `sliding()`, and `multi()` is optional. When omit
 
 ## Fixed Window Throttle
 
-The default strategy. Time is divided into fixed windows (e.g., 60-second intervals aligned to clock time) and each unique key gets a counter that resets at the end of the window.
+The default strategy. Time is divided into fixed windows (e.g., 60-second intervals aligned to clock time) and each unique key gets a counter that resets at the end of the window. A cache without `CounterStoreInterface` (see [Storage](/features/storage#counterstoreinterface)) starts each key's window at its first request instead of aligning it to clock time.
 
 ```php
 $config->throttles->add(
@@ -35,8 +35,8 @@ $config->throttles->add(
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `$name` | `string` | Unique rule identifier |
-| `$limit` | `int\|Closure` | Max requests per window, or a [dynamic closure](#dynamic-limits) |
-| `$period` | `int\|Closure` | Window size in seconds, or a [dynamic closure](#dynamic-limits) |
+| `$limit` | `int\|Closure` | Max requests per window (`>= 0`; `0` blocks every counted request), or a [dynamic closure](#dynamic-limits) |
+| `$period` | `int\|Closure` | Window size in seconds (`>= 1`), or a [dynamic closure](#dynamic-limits) |
 | `$key` | `?Closure` | `fn(ServerRequestInterface): ?string`, return a key to group by, or `null` to skip. Omit to default to the client IP (Config IP resolver, else REMOTE_ADDR). |
 | `$scope` | `?Closure` | `fn(ServerRequestInterface): bool`, restricts which requests the throttle counts; non-matching requests skip the rule. Omit to count every request. |
 
@@ -102,7 +102,7 @@ Sliding window: 10 requests at T=59s + 1 at T=61s = ~10.83 (blocked!)
 ```
 
 ::: tip
-Use sliding windows for public APIs and any endpoint where consistent rate enforcement matters. The slight additional overhead (one extra cache read for the previous window) is negligible.
+Use sliding windows for public APIs and any endpoint where consistent rate enforcement matters. A sliding window costs two cache reads and one write per request, against one atomic increment and one TTL read for a fixed window on a `CounterStoreInterface` backend, and its read-increment-write is not atomic on any backend.
 :::
 
 ## Multi-Window Throttle
@@ -160,14 +160,7 @@ $config->throttles->multi('login', [
 
 Both `limit` and `period` accept closures that receive the current `ServerRequestInterface`. This lets you vary rate limits per request based on user role, subscription plan, or any other request property.
 
-```php
-$config->throttles->add(
-    string $name,
-    int|Closure(ServerRequestInterface): int $limit,
-    int|Closure(ServerRequestInterface): int $period,
-    ?Closure $key = null
-): ThrottleSection
-```
+A closure that returns a limit below `0` or a period below `1` throws a `RuntimeException` during evaluation (handled by the [fail-open policy](/features/storage#fail-open-behavior)); static values out of range throw `InvalidArgumentException` when the rule is added. A dynamic period gets one counter per resolved value, stored under the rule name `{name}:p{period}`.
 
 ### Per-Plan Rate Limits
 
@@ -236,7 +229,7 @@ Phirewall ships with common key extractors for typical rate limiting scenarios:
 
 The client IP is the default key when `key:` is omitted - no extractor needed. Set proxy trust once with `$config->setIpResolver((new TrustedProxyResolver([...]))->resolve(...))` and all keyless rules key on the resolved client IP automatically.
 
-All extractors except `path()` return `null` when the value is missing or empty, which causes the throttle rule to be skipped for that request.
+All extractors except `path()` return `null` when the value is missing or empty, which causes the throttle rule to be skipped for that request. `header()`, `hashedHeader()`, `userAgent()` and `method()` take the value of the PSR-7 request, and that of the other reading when the PSR-7 request has none, see [Two Readings of a Request](/features/safelists-blocklists#two-readings).
 
 Prefer `hashedHeader()` over `header()` whenever the header carries a credential (`Authorization`, `Cookie`, `X-Api-Key`, …). The cache backend and ban registry then store the sha256 fingerprint rather than the raw secret, so anyone with read access to the cache cannot recover the credential.
 
@@ -299,7 +292,7 @@ A throttle, fail2ban, or allow2ban rule keyed on a request header (`X-Api-Key`, 
 
 ## Rate Limit Headers
 
-Enable standard `X-RateLimit-*` headers on all responses:
+Enable `X-RateLimit-*` headers on `429` responses and on allowed responses to requests that a throttle rule counted (other responses, an Allow2Ban `403` included, carry none):
 
 ```php
 $config->enableRateLimitHeaders();
@@ -320,12 +313,12 @@ $config->enableRateLimitHeaders();
 | `X-RateLimit-Limit` | Configured request limit |
 | `X-RateLimit-Remaining` | `0` |
 | `X-RateLimit-Reset` | Seconds until the window resets |
-| `Retry-After` | Seconds until the client should retry |
+| `Retry-After` | Seconds until the client should retry (always sent, also without `enableRateLimitHeaders()`) |
 | `X-Phirewall` | `throttle` (only when `enableResponseHeaders()` is active) |
 | `X-Phirewall-Matched` | Name of the throttle rule that triggered (only when `enableResponseHeaders()` is active) |
 
 ::: tip
-When multiple throttle rules match, the rate limit headers reflect the **first** matching rule. Add stricter rules before more lenient ones if you want the most restrictive limits shown.
+When several throttle rules count a request that passes, the headers describe the **first** of them. On a `429` they describe the rule that was exceeded. Add stricter rules before more lenient ones if you want the most restrictive limits shown.
 :::
 
 ## Custom Throttled Response
@@ -397,13 +390,14 @@ $event->period;         // int - Window size in seconds
 $event->count;          // int - Current request count
 $event->retryAfter;     // int - Seconds until window resets
 $event->serverRequest;  // ServerRequestInterface
+$event->matchResult;    // ?MatchResult - Scope match; null for unscoped throttles
 ```
 
 Use this event for alerting, logging, or triggering further actions. See [Observability](/advanced/observability) for integration examples.
 
 ## Best Practices
 
-1. **Use `sliding()` for public APIs.** It prevents the double-burst problem with negligible overhead. Reserve `add()` for internal or high-throughput services where simplicity matters more.
+1. **Use `sliding()` for public APIs.** It prevents the double-burst problem for one more cache operation per request than `add()` (see [Sliding Window Throttle](#sliding-window-throttle)). Reserve `add()` for internal or high-throughput services where simplicity matters more.
 
 2. **Use `multi()` for combined burst + sustained.** A single `multi()` call replaces manually defining separate burst and sustained rules.
 
@@ -411,8 +405,8 @@ Use this event for alerting, logging, or triggering further actions. See [Observ
 
 4. **Configure `setIpResolver()` in production.** Raw `REMOTE_ADDR` is the proxy IP behind load balancers. Set `$config->setIpResolver((new TrustedProxyResolver([...]))->resolve(...))` once and all keyless rules key on the resolved client IP automatically.
 
-5. **Return `null` to skip.** Key closures that return `null` cause the rule to be skipped entirely for that request, with zero overhead.
+5. **Return `null` to skip.** Key closures that return `null` cause the rule to be skipped entirely for that request.
 
 6. **Enable rate limit headers.** They help well-behaved API clients self-throttle before hitting limits.
 
-7. **Combine with Fail2Ban.** For persistent abusers, add a [Fail2Ban](/features/fail2ban) rule that bans IPs after repeated throttle violations.
+7. **A throttle never leads to a ban.** A throttled request stops at the throttle: [Fail2Ban](/features/fail2ban) runs before it and [Allow2Ban](/features/fail2ban#allow2ban) after it, so neither counts throttled requests. To ban by volume, use an Allow2Ban rule; it counts the requests the throttles let through.

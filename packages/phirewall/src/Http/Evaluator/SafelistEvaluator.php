@@ -22,7 +22,7 @@ final readonly class SafelistEvaluator implements EvaluatorInterface
 
         foreach ($evaluationContext->config->safelists->rules() as $safelistRule) {
             $name = $safelistRule->name();
-            $match = $this->matchWithClientIpResolver($safelistRule->matcher(), $serverRequest, $defaultIpResolver);
+            $match = $this->matchWithClientIpResolver($safelistRule->matcher(), $serverRequest, $defaultIpResolver, permissive: true);
             if ($match->isMatch()) {
                 $evaluationContext->dispatch(new SafelistMatched($name, $serverRequest, $match));
 

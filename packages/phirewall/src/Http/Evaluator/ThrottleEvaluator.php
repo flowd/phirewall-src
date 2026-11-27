@@ -41,7 +41,7 @@ final class ThrottleEvaluator implements EvaluatorInterface
             $scope = $throttleRule->scope();
             $scopeMatch = null;
             if ($scope instanceof RequestMatcherInterface) {
-                $scopeMatch = $this->matchWithClientIpResolver($scope, $serverRequest, $defaultIpResolver);
+                $scopeMatch = $this->matchWithClientIpResolver($scope, $serverRequest, $defaultIpResolver, permissive: false);
                 if (!$scopeMatch->isMatch()) {
                     continue;
                 }

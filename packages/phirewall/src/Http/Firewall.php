@@ -147,7 +147,7 @@ final readonly class Firewall
      * The key is normalized through the discriminator normalizer (if configured) to
      * ensure the same cache key is deleted regardless of input casing.
      *
-     * For multiThrottle rules, reset each sub-rule individually (e.g., 'api:1s', 'api:60s').
+     * For rules registered with throttles->multi(), reset each sub-rule individually (e.g., 'api:1s', 'api:60s').
      * For throttles with a dynamic period, pass the resolved rule name including the
      * ':p{period}' suffix (e.g., 'myrule:p60').
      */
@@ -220,6 +220,8 @@ final readonly class Firewall
      */
     public function processRecordedSignal(RecordedSignal $recordedSignal, ServerRequestInterface $serverRequest): ?FirewallResult
     {
+        $serverRequest = RequestView::withServerParameterInspection($serverRequest, $this->config->inspectsServerParameters());
+
         return match ($recordedSignal->banType) {
             BanType::Fail2Ban => $this->processRecordedFail2BanSignal($recordedSignal, $serverRequest),
             BanType::Allow2Ban => $this->processRecordedAllow2BanSignal($recordedSignal, $serverRequest),
@@ -301,6 +303,11 @@ final readonly class Firewall
 
         $start = microtime(true);
         $context = $this->createContext();
+        // Asked here and not in RequestView: nearly every request says what the configuration says.
+        $inspect = $this->config->inspectsServerParameters();
+        if (($serverRequest->getAttribute(RequestView::INSPECT_SERVER_PARAMETERS_ATTRIBUTE, true) !== false) !== $inspect) {
+            $serverRequest = RequestView::withServerParameterInspection($serverRequest, $inspect);
+        }
 
         foreach ($this->evaluators as $evaluator) {
             $result = $evaluator->evaluate($serverRequest, $context);

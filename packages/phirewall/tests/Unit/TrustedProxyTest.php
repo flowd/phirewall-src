@@ -13,6 +13,7 @@ use Flowd\Phirewall\Store\InMemoryCache;
 use Nyholm\Psr7\ServerRequest;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Psr\Http\Message\ServerRequestInterface;
 
 final class TrustedProxyTest extends TestCase
 {
@@ -757,6 +758,40 @@ final class TrustedProxyTest extends TestCase
 
         $blankRemoteAddr = new ServerRequest('GET', '/', [], null, '1.1', ['REMOTE_ADDR' => '']);
         $this->assertNull($trustedProxyResolver->resolve($blankRemoteAddr));
+    }
+
+    /**
+     * A library that is not strict may give the instances of a forwarding
+     * header as values that are no strings. Each is read as
+     * {@see \Flowd\Phirewall\Http\RequestView} reads a line of a header,
+     * without a notice on the way.
+     */
+    public function testTheForwardingChainReadsInstancesTheLibraryGivesAsOtherValuesThanStrings(): void
+    {
+        $client = new class ('198.51.100.7') {
+            public function __construct(private readonly string $address)
+            {
+            }
+
+            public function __toString(): string
+            {
+                return $this->address;
+            }
+        };
+        $serverRequest = $this->createConfiguredStub(ServerRequestInterface::class, [
+            'getHeaders' => ['X-Forwarded-For' => [null, $client]],
+            'getHeader' => [null, $client],
+            'getServerParams' => ['REMOTE_ADDR' => '10.0.0.1'],
+        ]);
+
+        set_error_handler(static function (int $severity, string $message): never {
+            throw new \ErrorException($message, 0, $severity);
+        });
+        try {
+            $this->assertSame('198.51.100.7', (new TrustedProxyResolver(['10.0.0.0/8']))->resolve($serverRequest));
+        } finally {
+            restore_error_handler();
+        }
     }
 
     public function testUnknownAllowedHeaderFallsBackToRemoteAddr(): void

@@ -16,7 +16,7 @@ Request --> Safelist check --> Blocklist check --> (Fail2Ban, Throttle, ...)
            other rules
 ```
 
-Safelists are evaluated first. If a safelist matches, the request is immediately allowed and no other rules are checked. Blocklists are evaluated next. If a blocklist matches, the request is immediately denied with a `403 Forbidden` response.
+Safelists are evaluated first. If a safelist matches, the request is immediately allowed and no later rules are checked (track rules run before safelists, see [Evaluation Order](#evaluation-order)). Blocklists are evaluated next. If a blocklist matches, the request is immediately denied with a `403 Forbidden` response.
 
 ## Safelists
 
@@ -509,6 +509,10 @@ Not normalised, by design:
 
 Closures you write yourself receive the raw request. Call `PathNormalizer::normalize($req->getUri()->getPath())` in blocklist-style closures; in safelist closures prefer an exact comparison on the raw path, or check `PathNormalizer::analyze($path)->ambiguous` first.
 
+## Two Readings of a Request {#two-readings}
+
+Every built-in rule reads a request in two readings: the PSR-7 request and its server parameters (`getServerParams()`). A rule that restricts (blocklist, Fail2Ban / Allow2Ban filter, throttle scope, track) matches when one reading matches; a safelist matches only when every reading matches. See [Two Readings of a Request](/advanced/request-view) for the values each rule reads, `Config::inspectServerParameters(false)` and `RequestView` for closures of your own.
+
 ## IP Resolution {#ip-resolution}
 
 Both `safelists->ip()` and `blocklists->ip()` respect the global IP resolver set on the Config object. This is important when your application runs behind a reverse proxy or load balancer.
@@ -554,12 +558,12 @@ The complete evaluation order within Phirewall is:
 | 2 | **Safelist** | **Allow** - bypass all remaining checks |
 | 3 | **Blocklist** | **Block** - 403 Forbidden |
 | 4 | Fail2Ban | Block - 403 Forbidden |
-| 5 | Throttle | Block - 429 Too Many Requests |
-| 6 | Allow2Ban | Block - 403 Forbidden |
+| 5 | Throttle | Block - 429 Too Many Requests with `Retry-After` |
+| 6 | Allow2Ban | Block - 403 Forbidden with `Retry-After` |
 | 7 | Pass | Request reaches your application |
 
 ::: warning
-Rules within each layer are evaluated in the order they were added. Place more specific rules before general ones if ordering matters.
+Rules within each layer are evaluated in the order they were added. Place more specific rules before general ones if ordering matters. Adding a rule under a name the layer already holds replaces that rule in its original position.
 :::
 
 ## Custom Response Bodies

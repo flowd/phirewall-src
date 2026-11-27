@@ -105,7 +105,7 @@ final readonly class Allow2BanEvaluator implements EvaluatorInterface
             $filter = $candidate['rule']->filter();
             $filterMatch = null;
             if ($filter !== null) {
-                $filterMatch = $this->matchWithClientIpResolver($filter, $serverRequest, $defaultIpResolver);
+                $filterMatch = $this->matchWithClientIpResolver($filter, $serverRequest, $defaultIpResolver, permissive: false);
                 if (!$filterMatch->isMatch()) {
                     continue;
                 }
