@@ -82,7 +82,7 @@ final class ThrottleSection
     {
         if ($windowLimits === []) {
             throw new \InvalidArgumentException(
-                sprintf('multiThrottle "%s": windowLimits must not be empty', $name)
+                sprintf('throttles->multi("%s"): windowLimits must not be empty', $name)
             );
         }
 
@@ -92,13 +92,13 @@ final class ThrottleSection
         foreach ($windowLimits as $period => $limit) {
             if ($period < 1) {
                 throw new \InvalidArgumentException(
-                    sprintf('multiThrottle "%s": period must be >= 1, got %d', $name, $period)
+                    sprintf('throttles->multi("%s"): period must be >= 1, got %d', $name, $period)
                 );
             }
 
             if ($limit < 0) {
                 throw new \InvalidArgumentException(
-                    sprintf('multiThrottle "%s": limit must be non-negative, got %d for period %d', $name, $limit, $period)
+                    sprintf('throttles->multi("%s"): limit must be non-negative, got %d for period %d', $name, $limit, $period)
                 );
             }
 

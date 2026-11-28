@@ -23,6 +23,8 @@ final class FilePatternBackend implements PatternBackendInterface
 
     private ?int $lastParsedModificationTime = null;
 
+    private ?int $lastParsedSize = null;
+
     /** Earliest expiresAt among the cached entries; gates the reuse path on time. */
     private ?int $lastEarliestExpiry = null;
 
@@ -37,10 +39,15 @@ final class FilePatternBackend implements PatternBackendInterface
         $this->ensureFileExists();
 
         clearstatcache(false, $this->filePath);
-        $modificationTime = @filemtime($this->filePath);
-        if ($modificationTime === false) {
+        $stat = @stat($this->filePath);
+        if ($stat === false) {
             throw new \RuntimeException(sprintf('Pattern file "%s" is not readable.', $this->filePath));
         }
+
+        // Modification times have whole seconds: a write in the same second as
+        // the last parse keeps the time, an append still changes the size.
+        $modificationTime = $stat['mtime'];
+        $size = $stat['size'];
 
         // Cheap path: reuse the cached snapshot when the file has not changed AND no
         // time-bound entry has expired since it was parsed. Entries may carry an
@@ -49,6 +56,7 @@ final class FilePatternBackend implements PatternBackendInterface
         // file (mirrors FileIpBlocklistMatcher's reload gate, with expiry awareness).
         if ($this->lastSnapshot instanceof PatternSnapshot
             && $modificationTime === $this->lastParsedModificationTime
+            && $size === $this->lastParsedSize
             && ($this->lastEarliestExpiry === null || ($this->now)() < $this->lastEarliestExpiry)
         ) {
             return $this->lastSnapshot;
@@ -57,16 +65,16 @@ final class FilePatternBackend implements PatternBackendInterface
         $entries = $this->readEntries();
         $earliestExpiry = $this->earliestExpiry($entries);
 
-        // Fold the earliest pending expiry into the version so consumers that cache by
-        // version (SnapshotBlocklistMatcher compiles patterns once per version) rebuild
-        // when an entry expires on an otherwise-unchanged file.
-        $version = $earliestExpiry === null
-            ? $modificationTime
-            : $modificationTime . ':' . $earliestExpiry;
+        // Fold the size and the earliest pending expiry into the version so consumers
+        // that cache by version (SnapshotBlocklistMatcher compiles patterns once per
+        // version) rebuild after a write in the same second and when an entry expires
+        // on an otherwise-unchanged file.
+        $version = $modificationTime . ':' . $size . ($earliestExpiry === null ? '' : ':' . $earliestExpiry);
 
         $patternSnapshot = new PatternSnapshot($entries, $version, $this->filePath);
         $this->lastSnapshot = $patternSnapshot;
         $this->lastParsedModificationTime = $modificationTime;
+        $this->lastParsedSize = $size;
         $this->lastEarliestExpiry = $earliestExpiry;
 
         return $patternSnapshot;
@@ -191,6 +199,7 @@ final class FilePatternBackend implements PatternBackendInterface
         // stale content on the next read.
         $this->lastSnapshot = null;
         $this->lastParsedModificationTime = null;
+        $this->lastParsedSize = null;
         $this->lastEarliestExpiry = null;
     }
 

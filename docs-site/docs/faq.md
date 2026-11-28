@@ -8,7 +8,7 @@ outline: deep
 
 ### What PHP version does Phirewall require?
 
-PHP 8.2 or higher. Phirewall uses modern PHP features like readonly classes, enums, and union types.
+PHP 8.2 or higher.
 
 ### Which frameworks does Phirewall support?
 
@@ -18,7 +18,7 @@ Phirewall works with any PSR-15 (PHP Standard Recommendation for HTTP Server Mid
 - **Mezzio** (Laminas)
 - **TYPO3** (via an extension middleware)
 - **Laravel** (via `symfony/psr-http-message-bridge` + `nyholm/psr7`)
-- **Symfony** (via `symfony/psr-http-message-bridge`)
+- **Symfony** (via `symfony/psr-http-message-bridge` + `nyholm/psr7`)
 - **Spiral**
 - **Any custom PSR-15 middleware stack**
 
@@ -32,10 +32,10 @@ For defense-in-depth, use Phirewall alongside a WAF. The [infrastructure adapter
 
 ### Is Phirewall suitable for production use?
 
-Yes. With a Redis or APCu storage backend, Phirewall is designed for production workloads:
+Yes, with a shared storage backend:
 
 - **Redis** supports multi-server deployments and uses atomic Lua scripts for accurate counters under high concurrency
-- **APCu** provides sub-microsecond latency for single-server deployments
+- **APCu** shares counters between the PHP-FPM workers of one server
 - **PDO** (MySQL, PostgreSQL, SQLite) works when Redis is not available
 
 The default fail-open behavior ensures that a cache outage does not take down your application.
@@ -64,7 +64,7 @@ Phirewall is dual licensed under LGPL-3.0-or-later and a proprietary license. Se
 Phirewall evaluates rules in a strict, deterministic order. The first match wins:
 
 1. **Track**: passive counting, never blocks
-2. **Safelist**: if matched, bypass all other checks (returns 200)
+2. **Safelist**: if matched, the request reaches your application without further checks
 3. **Blocklist**: if matched, returns 403 Forbidden
 4. **Fail2Ban**: if already banned, 403; if the filter matches, block with 403 and count (the Nth match also bans)
 5. **Throttle**: if counter exceeds limit, returns 429 Too Many Requests
@@ -94,8 +94,6 @@ Rules added without an explicit `key` argument automatically key on the resolved
 $config->throttles->add('api', limit: 100, period: 60);
 // Keys on the resolved client IP (via the resolver set above).
 ```
-
-A few details worth knowing:
 
 - **`allowedHeaders` defaults to `['X-Forwarded-For']`** (a single header). If your stack emits the RFC 7239 `Forwarded` header, pass it explicitly: `new TrustedProxyResolver([...], ['Forwarded'])`.
 - **All `X-Forwarded-For` / `Forwarded` instances are folded into one chain**, which the resolver walks right to left, returning the first hop not in your trusted-proxy list. The protection is this trusted-hop walk (and reading proxy headers only when the direct peer is itself trusted), not discarding duplicate lines.
@@ -167,7 +165,7 @@ See [PSR-17 Factories](/advanced/psr17) for full details.
 | Use case | Unambiguously malicious matches (scanner paths, invalid signatures), signal-only rules | Login brute-force counting, volume abuse |
 | Think of it as | "any bad request is blocked; N bad requests and you're banned" | "N requests and you're out, but they pass until then" |
 
-**Fail2Ban** requires a filter closure that marks a request as malicious. From 0.8 every match is blocked with 403; the Nth match also bans the key. Use it only for unambiguously malicious matches, or as a signal-only rule (`filter: fn() => false`) driven by [`RequestContext::recordFailure()`](/advanced/request-context).
+**Fail2Ban** requires a filter closure that marks a request as malicious. Every match is blocked with 403; the Nth match also bans the key. Use it only for unambiguously malicious matches, or as a signal-only rule (`filter: fn() => false`) driven by [`RequestContext::recordFailure()`](/advanced/request-context).
 
 **Allow2Ban** counts requests for a key, either every request (a hard volume cap) or only those an optional filter matches, and lets matching requests pass until the threshold. It bans as soon as the counted volume reaches the threshold. This is the natural home for login brute-force counting and for blocking aggressive scrapers or bots by volume.
 
@@ -228,9 +226,10 @@ Yes, when using the bundled storage backends:
 
 - **RedisCache** uses Lua scripts for atomic increment-and-expire
 - **ApcuCache** uses `apcu_inc()` which is atomic
-- **InMemoryCache** is single-threaded by nature
+- **PdoCache** uses one upsert with `RETURNING` on PostgreSQL and SQLite, and an upsert plus `SELECT` in a transaction on MySQL
+- **InMemoryCache** lives in one process
 
-Generic PSR-16 caches use a non-atomic read-modify-write pattern, which may be slightly inaccurate under high concurrency.
+Generic PSR-16 caches use a non-atomic read-modify-write pattern, which may be slightly inaccurate under high concurrency. Sliding-window throttles (`sliding()`) read and write their window counters with `get()` and `set()` on every backend, so they are not atomic either.
 
 ### Can I set different rate limits for different users?
 
@@ -269,7 +268,7 @@ See [Storage Backends](/features/storage) for a detailed comparison.
 
 ### Can I use Symfony Cache or Laravel Cache?
 
-Yes, Phirewall accepts any PSR-16 (PHP Standard Recommendation for Simple Caching) compatible implementation, but most host-framework caches are **not** PSR-16 out of the box: Laravel's `Cache` repository (`Illuminate\Contracts\Cache\Repository`) and TYPO3's caching framework (`FrontendInterface`) are not `Psr\SimpleCache\CacheInterface`, so passing one directly to `Config` is a type error. Symfony Cache exposes a PSR-16 adapter (`Symfony\Component\Cache\Psr16Cache`) you can wrap a pool in. For production, prefer the bundled `RedisCache` or `ApcuCache`: they implement `CounterStoreInterface` for atomic increments, whereas a generic PSR-16 cache may have non-atomic counter increments.
+Yes, Phirewall accepts any PSR-16 (PHP Standard Recommendation for Simple Caching) compatible implementation. Laravel's cache repository (`Illuminate\Contracts\Cache\Repository`, returned by `Cache::store()`) extends `Psr\SimpleCache\CacheInterface` and can be passed to `Config` directly. Symfony Cache exposes a PSR-16 adapter (`Symfony\Component\Cache\Psr16Cache`) you can wrap a pool in. TYPO3's caching framework (`FrontendInterface`) is not PSR-16, so passing it to `Config` is a type error. For production, prefer the bundled `RedisCache`, `ApcuCache` or `PdoCache`: they implement `CounterStoreInterface` for atomic increments, whereas a generic PSR-16 cache may have non-atomic counter increments.
 
 ### Why does InMemoryCache not work in production?
 
@@ -397,7 +396,7 @@ These headers are disabled by default. Call `$config->enableResponseHeaders()` t
 
 ### Can I log all firewall decisions?
 
-Yes. Pass a PSR-14 (PHP Standard Recommendation for Event Dispatching) event dispatcher to the `Config` constructor and listen for events. Phirewall dispatches events for every significant decision. See [Observability](/advanced/observability) for complete examples with Monolog, OpenTelemetry, Prometheus, and structured JSON logging.
+Yes. Pass a PSR-14 (PHP Standard Recommendation for Event Dispatching) event dispatcher to the `Config` constructor and listen for events. See [Observability](/advanced/observability) for complete examples with Monolog, OpenTelemetry, Prometheus, and structured JSON logging.
 
 ### How do I test my firewall configuration?
 

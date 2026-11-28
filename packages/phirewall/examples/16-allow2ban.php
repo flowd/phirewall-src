@@ -28,7 +28,8 @@ $cache = new InMemoryCache();
 $config = new Config($cache);
 $config->enableResponseHeaders();
 
-// Ban any IP that sends more than 100 requests in 60 seconds, for 1 hour.
+// Ban any IP that sends 100 requests in 60 seconds, for 1 hour: the 100th
+// request and every request after it within the ban are blocked.
 $config->allow2ban->add(
     name: 'high-volume-ban',
     threshold: 100,

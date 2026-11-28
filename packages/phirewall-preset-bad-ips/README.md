@@ -50,20 +50,22 @@ source blacklists). ipsum is dedicated to the public domain under The Unlicense,
 it can be bundled here; see `resources/UPSTREAM-LICENSE`. `resources/manifest.json` records the
 feed, level, address count and import time.
 
-The repository ships a small placeholder sample. Populate the real list with:
+Refresh it with:
 
 ```bash
 bin/badip-import            # level 3 (default)
 bin/badip-import --level=4  # tighter, fewer false positives
 ```
 
-The scheduled `Bad-IP Update` workflow refreshes it and opens a pull request.
+The scheduled `Bad-IP Update` workflow refreshes it and opens a pull request. To keep a list of
+your own, import it with `--dest=<dir>` and pass `<dir>/bad-ips.data` as the `$dataFile` argument
+of `Presets::blocklist()` or `Presets::track()`.
 
 ## Limits to be aware of
 
-- **The list keys on the client IP from `REMOTE_ADDR`.** Behind a proxy or CDN that is the proxy
-  address. Configure a trusted client-IP resolver on the `Config`, or the blocklist sees the
-  proxy instead of the client.
+- **The list matches the client IP from the `Config`'s IP resolver** (`setIpResolver()`), else
+  `REMOTE_ADDR`. Behind a proxy or CDN without a resolver, the blocklist sees the proxy instead
+  of the client.
 - **A bundled snapshot goes stale** between refreshes, and IP reputation is never perfect: a
   shared host or CGNAT address can be listed for one offender. Prefer a higher level for fewer
   false positives, and consider `track()` first. Override the rule by name to combine with your

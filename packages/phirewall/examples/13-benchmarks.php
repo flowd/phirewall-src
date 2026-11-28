@@ -4,7 +4,7 @@
  * Example 13: Storage Backend Benchmarks
  *
  * This example benchmarks the performance of different storage backends:
- * - InMemoryCache: Best for single-server deployments
+ * - InMemoryCache: Testing; counters live only as long as the PHP process
  * - ApcuCache: Good for single-server production
  * - RedisCache: Required for multi-server deployments
  *
@@ -250,15 +250,11 @@ echo "   Use InMemoryCache - fastest, no dependencies\n\n";
 
 echo "2. Single Server Production:\n";
 echo "   Use ApcuCache - fast, persistent across requests\n";
-echo "   Fallback to InMemoryCache if APCu unavailable\n\n";
+echo "   Without APCu: PdoCache with SQLite\n\n";
 
 echo "3. Multi-Server Production:\n";
 echo "   Use RedisCache - shared state across servers\n";
 echo "   Consider Redis Cluster for high availability\n\n";
-
-echo "4. Hybrid Approach:\n";
-echo "   Use APCu for hot path (throttle checks)\n";
-echo "   Use Redis for shared state (Fail2Ban bans)\n\n";
 
 echo "Performance Notes:\n";
 echo "- InMemory is ~100x faster than Redis\n";

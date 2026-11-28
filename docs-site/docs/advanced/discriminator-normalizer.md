@@ -56,6 +56,10 @@ Phirewall's `CacheKeyGenerator` produces cache keys in this format:
 {prefix}.{type}.{normalized_rule_name}.{hashed_key}
 ```
 
+`{type}` is `throttle`, `track`, `fail2ban.fail`, `fail2ban.ban`, `allow2ban.hit` or `allow2ban.ban`; sliding-window throttle keys end in `.w.{windowStart}`. A `multi()` window uses the rule name `{name}:{period}s` and a throttle with a dynamic period `{name}:p{period}`, normalized to `{name}_{period}s` and `{name}_p{period}`.
+
+The ban registry behind `BanManager::listBans()` and `listRulesWithBans()` has one key per rule and no hashed key: `{prefix}.ban-registry.{fail2ban|allow2ban}.{normalized_rule_name}`. It holds a map from each banned discriminator (normalized, not hashed) to its ban expiry as a Unix timestamp. `TrustedBotMatcher` stores each rDNS verification result (`true` or `false`) in the cache passed to it under `phirewall.trusted_bot.{sha256 of "{ip}|{hostname suffix}"}`, independent of the key prefix.
+
 ### Rule Name Normalization
 
 Rule names are sanitized for safe use in cache keys:
@@ -73,7 +77,7 @@ Rule names are memoized internally for performance.
 User-extracted keys (IP addresses, usernames, API keys, etc.) are hashed with SHA-256:
 
 ```
-192.168.1.100 → a17c...e4f2 (64-character hex string)
+192.168.1.100 → 2a39f1...70eaae (64-character hex string)
 ```
 
 This ensures:
@@ -93,8 +97,8 @@ This ensures:
 
 | User Key | Cache Key Suffix |
 |----------|-----------------|
-| `192.168.1.100` | `a17c9a...` (SHA-256 hex) |
-| `user@example.com` | `b4c3d2...` (SHA-256 hex) |
+| `192.168.1.100` | `2a39f1...` (SHA-256 hex) |
+| `user@example.com` | `b4c9a2...` (SHA-256 hex) |
 | (500-char User-Agent) | `f1e2d3...` (SHA-256 hex) |
 
 ## Common Normalizer Patterns
@@ -119,7 +123,7 @@ $config->setDiscriminatorNormalizer(
 
 ### Email Normalization
 
-When rate limiting by email address (e.g., for password reset endpoints), normalize emails in the key extractor before they reach the discriminator normalizer:
+When rate limiting by email address (e.g., for password reset endpoints), normalize the address in the key extractor the way your application does when it looks up the account, usually lower-casing and trimming:
 
 ```php
 $config->throttles->add('password-reset',
@@ -131,47 +135,21 @@ $config->throttles->add('password-reset',
 
         $body = (array) $req->getParsedBody();
         $email = $body['email'] ?? null;
-        if ($email === null) return null;
+        if (!is_string($email)) return null;
 
-        // Normalize email before using as key
-        $email = strtolower(trim($email));
-
-        // Remove Gmail dots and plus addressing
-        if (str_ends_with($email, '@gmail.com')) {
-            [$local, $domain] = explode('@', $email, 2);
-            $local = str_replace('.', '', $local);
-            $local = explode('+', $local, 2)[0];
-            $email = $local . '@' . $domain;
-        }
-
-        return 'email:' . $email;
+        // The same normalization as the account lookup
+        return 'email:' . strtolower(trim($email));
     }
 );
 ```
 
-Without this normalization, an attacker could bypass password reset limits using:
-- `user@gmail.com`
-- `u.s.e.r@gmail.com`
-- `user+tag1@gmail.com`
-- `user+tag2@gmail.com`
-
-All of these are the same Gmail inbox but would create different rate limit counters.
+Spellings your application treats as one account must give one key; without the lower-casing, `User@example.com` and `user@example.com` get separate counters. Do not go further than the application does: Gmail delivers `u.ser@gmail.com` and `user+tag@gmail.com` to the inbox of `user@gmail.com`, but an application that stores `user@gmail.com` does not find the account under the other spellings, so merging them only makes different accounts share a counter.
 
 ## Why It Matters
 
 ### Cache Backend Compatibility
 
-Different cache backends have different key constraints:
-
-| Backend | Key Limit | Unsafe Characters |
-|---------|-----------|-------------------|
-| Redis | 512 MB (practical: keep short) | None technically, but long keys waste memory |
-| APCu | Varies by `apc.shm_size` | Control characters |
-| PDO | 255 bytes (VARCHAR column) | Depends on collation |
-| File-based | OS path limit (~260 chars) | `/`, `\`, `NUL` |
-| Memcached | 250 bytes | Spaces, control characters |
-
-SHA-256 hashing ensures user keys are always exactly 64 hex characters, safe across all backends. The Memcached and File-based rows are general PSR-16 examples; they are not bundled backends (Phirewall ships `InMemoryCache`, `ApcuCache`, `RedisCache`, and `PdoCache`).
+A hashed user key is always 64 hex characters, so every key fits the bundled backends (`PdoCache` stores keys in a `VARCHAR(255)` column) and any PSR-16 cache that rejects long keys or special characters.
 
 ### Security
 
@@ -188,7 +166,7 @@ The discriminator normalizer and key extractor serve different purposes:
 | Concern | Where to Handle | Example |
 |---------|----------------|---------|
 | Global consistency (case, trim) | `setDiscriminatorNormalizer()` | `strtolower()` |
-| Domain-specific logic | Key extractor closure | Email deduplication, username canonicalization |
+| Domain-specific logic | Key extractor closure | Email and username normalization |
 | Cache safety | Automatic (CacheKeyGenerator) | SHA-256 hashing, rule name sanitization |
 
 Apply the discriminator normalizer for concerns that apply to all rules. Use the key extractor for rule-specific logic.
@@ -206,9 +184,9 @@ The prefix is validated: it is trimmed (whitespace and a trailing `:` stripped),
 
 ## Best Practices
 
-1. **Set a discriminator normalizer early.** If you need case-insensitive matching, set the normalizer before adding rules. It applies globally to all rule types.
+1. **Do not change the normalizer on a running system lightly.** A key the new normalizer maps to a different value gets a new cache key: its counters restart and its bans no longer apply.
 
-2. **Normalize application-level keys yourself.** The discriminator normalizer handles global concerns (case, trim). Domain-specific normalization (like email deduplication) should happen in your key closure.
+2. **Normalize application-level keys yourself.** The discriminator normalizer handles global concerns (case, trim). Domain-specific normalization (like an email address as the application looks it up) should happen in your key closure.
 
 3. **Use consistent key structures.** When writing custom key closures, prefix your keys to avoid collisions between different rule types: `user:123` instead of `123`.
 

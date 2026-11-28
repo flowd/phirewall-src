@@ -26,9 +26,9 @@ use Flowd\Phirewall\Portable\PortableConfig;
  * identify truthfully (AI opt-out, curbing aggressive SEO bots). It is not a
  * defence against hostile scrapers, which can forge any User-Agent.
  *
- * IP-keyed throttles resolve the client from `REMOTE_ADDR`. Behind a proxy or
- * CDN that is the proxy address, so configure a trusted client-IP resolver on
- * the Config (or override the throttle by name) for those deployments.
+ * IP-keyed throttles resolve the client through the Config's IP resolver, else
+ * `REMOTE_ADDR`. Behind a proxy or CDN without a resolver that is the proxy
+ * address, which buckets every client together.
  */
 final class Presets
 {

@@ -17,6 +17,7 @@ use Flowd\Phirewall\Http\Evaluator\Fail2BanEvaluator;
 use Flowd\Phirewall\Http\Evaluator\SafelistEvaluator;
 use Flowd\Phirewall\Http\Evaluator\ThrottleEvaluator;
 use Flowd\Phirewall\Http\Evaluator\TrackEvaluator;
+use Flowd\Phirewall\Matchers\ClockAware;
 use Flowd\Phirewall\Matchers\CompiledDataCacheAware;
 use Flowd\Phirewall\Matchers\FailOpenAware;
 use Flowd\Phirewall\Support\CompiledDataCache;
@@ -78,14 +79,15 @@ final readonly class Firewall
     }
 
     /**
-     * Hand the Config's compiled-data cache and failure policy to every aware
-     * matcher, filter, and throttle scope. Runs at construction, so rules must
+     * Hand the Config's compiled-data cache, failure policy and clock to every
+     * aware matcher, filter, and throttle scope. Runs at construction, so rules must
      * be registered before the Firewall (and thus the Middleware) is built.
      */
     private function injectMatcherCapabilities(): void
     {
         $compiledDataCache = $this->config->compiledDataCache();
         $failOpen = $this->config->isFailOpen();
+        $clock = $this->config->clock;
 
         foreach ($this->collectMatchers() as $requestMatcher) {
             if ($compiledDataCache instanceof CompiledDataCache && $requestMatcher instanceof CompiledDataCacheAware) {
@@ -94,6 +96,10 @@ final readonly class Firewall
 
             if ($requestMatcher instanceof FailOpenAware) {
                 $requestMatcher->useFailOpen($failOpen);
+            }
+
+            if ($requestMatcher instanceof ClockAware) {
+                $requestMatcher->useClock($clock);
             }
         }
     }

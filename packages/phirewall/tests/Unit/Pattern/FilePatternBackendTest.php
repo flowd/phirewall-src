@@ -7,7 +7,9 @@ namespace Flowd\Phirewall\Tests\Pattern;
 use Flowd\Phirewall\Pattern\FilePatternBackend;
 use Flowd\Phirewall\Pattern\PatternEntry;
 use Flowd\Phirewall\Pattern\PatternKind;
+use Flowd\Phirewall\Pattern\SnapshotBlocklistMatcher;
 use Flowd\Phirewall\Tests\Support\TemporaryFiles;
+use Nyholm\Psr7\ServerRequest;
 use PHPUnit\Framework\TestCase;
 
 final class FilePatternBackendTest extends TestCase
@@ -116,7 +118,7 @@ final class FilePatternBackendTest extends TestCase
         $second = $filePatternBackend->consume();
         $this->assertNotSame($first, $second, 'Advanced mtime must produce a freshly parsed snapshot');
         $this->assertCount(2, $second->entries);
-        $this->assertSame(1_700_000_005, $second->version);
+        $this->assertSame('1700000005:' . filesize($file), $second->version);
     }
 
     /**
@@ -149,7 +151,7 @@ final class FilePatternBackendTest extends TestCase
         $this->assertCount(1, $first->entries);
         $this->assertSame('203.0.113.10', $first->entries[0]->value);
         $this->assertSame('203.0.113.11', $second->entries[0]->value);
-        $this->assertSame(1_700_000_005, $second->version);
+        $this->assertSame('1700000005:' . filesize($this->temporaryPath('patterns.txt')), $second->version);
     }
 
     /**
@@ -212,6 +214,46 @@ final class FilePatternBackendTest extends TestCase
 
         $second = $filePatternBackend->consume();
         $this->assertCount(2, $second->entries, 'A same-second self-write must not be masked by the consume() cache');
+    }
+
+    public function testConsumeReflectsAnotherProcessWriteWithinSameSecond(): void
+    {
+        $file = $this->temporaryFile('patterns.txt', PatternKind::IP->value . "|203.0.113.10|||1700000000\n", 1_700_000_000);
+        $filePatternBackend = new FilePatternBackend($file, now: static fn(): int => 1_700_000_000);
+        // Twice: the first call loads classes, which makes PHP forget the file.
+        $filePatternBackend->consume();
+
+        $first = $filePatternBackend->consume();
+
+        // Another process appends in the same second: the time stays, the size grows.
+        $this->replaceFromAnotherProcess(
+            $file,
+            PatternKind::IP->value . "|203.0.113.10|||1700000000\n" . PatternKind::IP->value . "|203.0.113.11|||1700000000\n",
+            1_700_000_000,
+        );
+
+        $second = $filePatternBackend->consume();
+        $this->assertCount(1, $first->entries);
+        $this->assertCount(2, $second->entries);
+        $this->assertNotSame($first->version, $second->version);
+    }
+
+    public function testSnapshotMatcherAppliesASameSecondWriteOfTheSameBackend(): void
+    {
+        $file = $this->temporaryPath('patterns.txt');
+        $now = 1_700_000_000;
+        $filePatternBackend = new FilePatternBackend($file, now: static fn(): int => $now);
+        $filePatternBackend->append(new PatternEntry(PatternKind::IP, '203.0.113.10', addedAt: $now));
+        touch($file, $now);
+        $snapshotBlocklistMatcher = new SnapshotBlocklistMatcher($filePatternBackend);
+        $before = $snapshotBlocklistMatcher->match($this->request('203.0.113.11'))->isMatch();
+
+        // The matcher compiles once per snapshot version.
+        $filePatternBackend->append(new PatternEntry(PatternKind::IP, '203.0.113.11', addedAt: $now));
+        touch($file, $now);
+
+        $this->assertFalse($before);
+        $this->assertTrue($snapshotBlocklistMatcher->match($this->request('203.0.113.11'))->isMatch());
     }
 
     /**
@@ -327,5 +369,10 @@ final class FilePatternBackendTest extends TestCase
         $values = array_map(static fn(PatternEntry $patternEntry): string => $patternEntry->value, $patternSnapshot->entries);
         $this->assertContains('203.0.113.10', $values);
         $this->assertContains('203.0.113.11', $values);
+    }
+
+    private function request(string $ip): ServerRequest
+    {
+        return new ServerRequest('GET', '/', [], null, '1.1', ['REMOTE_ADDR' => $ip]);
     }
 }

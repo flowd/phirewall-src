@@ -72,7 +72,7 @@ Fail2Ban filters evaluate the **incoming request** before the handler runs. The 
 
 ### Login Brute Force Protection
 
-Do **not** use a request-time Fail2Ban filter to count login POSTs: from 0.8 every match is blocked, so `filter: fn($req) => $req->getUri()->getPath() === '/login'` would reject the **first** legitimate login attempt with `403`. A login POST is a legitimate request that deserves a few retries, so counting it belongs in Allow2Ban or in a post-handler signal:
+Do **not** use a request-time Fail2Ban filter to count login POSTs: every match is blocked, so `filter: fn($req) => $req->getUri()->getPath() === '/login'` would reject the **first** legitimate login attempt with `403`. A login POST is a legitimate request that deserves a few retries, so counting it belongs in Allow2Ban or in a post-handler signal:
 
 - **Count login attempts** with [Allow2Ban and a filter](#allow2ban) on `POST /login`: attempts are counted but pass until the threshold, then the key is banned. Successful attempts count too, so choose a generous threshold.
 - **Count real, handler-verified failures** with a signal-only Fail2Ban rule whose filter never matches, driven by [`RequestContext::recordFailure()`](#post-handler-signaling-with-requestcontext). This is the most accurate option and only counts genuine failures.
@@ -171,14 +171,16 @@ $config->fail2ban->add('api-abuse',
 Ban IPs that probe sensitive paths. Each probe is unambiguously malicious, so Fail2Ban blocks it with `403` immediately and bans the IP after repeated probes within the window:
 
 ```php
+use Flowd\Phirewall\Http\PathNormalizer;
 
+// Normalise the path first: getPath() is still percent-encoded, so /%2eenv would slip past.
 $config->fail2ban->add('persistent-scanner',
     threshold: 10,     // ban after 10 probes
     period: 60,        // in 1 minute
     ban: 86400,        // 24 hour ban
     filter: fn($req) => (bool) preg_match(
         '#^/(\.env|\.git(?:/|$)|\.aws/credentials|\.htpasswd)#i',
-        $req->getUri()->getPath(),
+        PathNormalizer::normalize($req->getUri()->getPath()),
     ),
 );
 ```
@@ -289,7 +291,7 @@ Use the null-safe operator (`$context?->recordFailure(...)`) so your handler wor
 
 | Approach | Pros | Cons |
 |----------|------|------|
-| **Pre-handler Fail2Ban filter** (path/method) | Simple, no handler changes | Blocks **every** match from 0.8, so it cannot count legitimate login POSTs; only use it for unambiguously malicious matches |
+| **Pre-handler Fail2Ban filter** (path/method) | Simple, no handler changes | Blocks **every** match, so it cannot count legitimate login POSTs; only use it for unambiguously malicious matches |
 | **Allow2Ban filter + failure marker header** | Counts matches but lets them pass until the threshold | Needs an upstream that sets a trustworthy marker header |
 | **RequestContext API** (signal-only Fail2Ban) | Signals actual failures from handler; never blocks a legitimate attempt | Requires handler integration |
 
@@ -305,6 +307,8 @@ Allow2Ban takes an **optional filter**:
 - **With a filter** it counts only the requests the filter matches; other requests are not counted at all.
 
 Either way, an already-banned key is blocked on **every** request regardless of the filter.
+
+An Allow2Ban block carries `Retry-After` with the remaining ban time in seconds; a Fail2Ban block does not. Unlike Fail2Ban, which stops at its first decision, Allow2Ban evaluates every rule, so one request can count towards several rules.
 
 ### How It Works
 
@@ -387,7 +391,7 @@ Ban any IP that sends an excessive number of requests:
 
 ```php
 
-// Ban any IP that sends more than 100 requests in 60 seconds, for 1 hour
+// Ban an IP on its 100th request within 60 seconds, for 1 hour
 $config->allow2ban->add(
     name: 'high-volume-ban',
     threshold: 100,
@@ -401,7 +405,7 @@ $config->allow2ban->add(
 Ban API keys that exceed expected usage. Unlike rate limiting (which returns 429 and lets the client retry), Allow2Ban **bans** the key entirely, a stronger response for abuse:
 
 ```php
-// Ban any client IP that makes more than 1000 requests in 60 seconds.
+// Ban a client IP on its 1000th request within 60 seconds.
 $config->allow2ban->add(
     name: 'api-volume-abuse',
     threshold: 1000,
@@ -420,7 +424,7 @@ Ban clients that repeatedly access authenticated endpoints without credentials:
 
 ```php
 
-// Ban IPs making more than 20 unauthenticated API requests in 5 minutes
+// Ban an IP on its 20th unauthenticated API request within 5 minutes
 $config->allow2ban->add(
     name: 'unauth-api-abuse',
     threshold: 20,
@@ -481,9 +485,9 @@ enum BanType: string
 
 Notes:
 
-- For `multi()` throttle sub-rules, reset each window individually (for example `'api:1s'` and `'api:60s'`); for dynamic-period rules, pass the `:p{period}` suffix.
-- `resetAll()` calls `cache->clear()` and wipes the entire cache instance, so give phirewall a dedicated cache (or key-prefixed namespace) if you share Redis/APCu with your application.
-- All keys are normalized through the discriminator normalizer, so lookups match regardless of input casing.
+- For `multi()` throttle sub-rules, reset each window individually (for example `'api:1s'` and `'api:60s'`); for dynamic-period rules, pass the `:p{period}` suffix. `resetThrottle()` resets fixed-window counters only; counters of `sliding()` rules are not deleted.
+- `resetAll()` calls `cache->clear()`: on `RedisCache` and `ApcuCache` this deletes every key of the backend namespace (default `Phirewall:`), on `PdoCache` every row of its table, on `InMemoryCache` everything. `setKeyPrefix()` does not narrow it, so give Phirewall its own namespace or table if you share the store with your application.
+- The key you pass goes through the configured discriminator normalizer, as keys taken from requests do.
 
 ## Events
 
@@ -503,6 +507,7 @@ $event->threshold;      // int - Configured threshold
 $event->period;         // int - Observation window (seconds)
 $event->count;          // int - Match count after this request (< threshold)
 $event->serverRequest;  // ServerRequestInterface
+$event->matchResult;    // MatchResult - Filter match
 ```
 
 ### Fail2BanBanned
@@ -518,6 +523,7 @@ $event->period;         // int - Observation window (seconds)
 $event->banSeconds;     // int - Ban duration (seconds)
 $event->count;          // int - Failure count that triggered the ban
 $event->serverRequest;  // ServerRequestInterface
+$event->matchResult;    // ?MatchResult - Filter match; null for a recorded signal
 ```
 
 ### Fail2BanBlocked
@@ -546,6 +552,7 @@ $event->period;         // int - Observation window (seconds)
 $event->banSeconds;     // int - Ban duration (seconds)
 $event->count;          // int - Request count that triggered the ban
 $event->serverRequest;  // ServerRequestInterface
+$event->matchResult;    // ?MatchResult - Filter match; null without a filter or for a recorded signal
 ```
 
 ### Allow2BanBlocked
@@ -610,6 +617,7 @@ Use events to:
 Fail2Ban and Allow2Ban work best as part of a layered defense:
 
 ```php
+use Flowd\Phirewall\Http\PathNormalizer;
 
 // Layer 1: Safelist trusted traffic
 $config->safelists->add('health', fn($req) => $req->getUri()->getPath() === '/health');
@@ -622,7 +630,7 @@ $config->fail2ban->add('scanner-probe',
     threshold: 5, period: 60, ban: 86400,
     filter: fn($req) => (bool) preg_match(
         '#^/(\.env|\.git(?:/|$)|\.aws/credentials)#i',
-        $req->getUri()->getPath(),
+        PathNormalizer::normalize($req->getUri()->getPath()),
     ),
 );
 

@@ -5,10 +5,10 @@ declare(strict_types=1);
 namespace Flowd\PhirewallPresetBots;
 
 /**
- * Curated User-Agent substring tokens for known crawler categories.
+ * Curated User-Agent tokens for known crawler categories.
  *
- * Each token is matched case-insensitively as a substring of the request's
- * User-Agent header.
+ * Each token is matched case-insensitively as a whole word of the request's
+ * User-Agent header (`\bToken\b`, see {@see self::userAgentRegex()}).
  *
  * The AI list holds tokens crawlers actually send in their User-Agent.
  * Deliberately excluded:

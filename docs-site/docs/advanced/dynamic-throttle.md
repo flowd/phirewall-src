@@ -4,13 +4,11 @@ outline: deep
 
 # Dynamic Throttle & Advanced Rate Limiting
 
-Phirewall's throttle system does more than fixed-window rate limiting. This page covers dynamic limits, sliding windows, multi-window throttling, and patterns for fine-grained rate limiting.
-
 For basic rate limiting setup, see [Rate Limiting](/features/rate-limiting).
 
 ## Dynamic Limits
 
-Both the `limit` and `period` parameters in `throttles->add()` accept either a static `int` or a `Closure` that receives the current `ServerRequestInterface` and returns an `int`. This lets you vary rate limits per-request based on user tier, endpoint, time of day, or any other factor.
+Both the `limit` and `period` parameters in `throttles->add()` accept either a static `int` or a `Closure` that receives the current `ServerRequestInterface` and returns an `int`.
 
 ### Dynamic Limit (Closure)
 
@@ -35,7 +33,7 @@ $config->throttles->add('role-based',
 );
 ```
 
-The closure is called on every request, so the limit is always based on the **current** request's properties. If a user's role changes, the new limit applies immediately.
+The closures run once for each request that reaches the throttle stage, matches the rule's `scope` and has a non-null key. Requests decided earlier in the pipeline (safelist, blocklist, Fail2Ban) never call them. A resolved limit of `0` throttles every counted request. A negative limit or a period below `1` throws `RuntimeException` (a static value out of range throws `InvalidArgumentException` from `add()`). Any exception from a closure aborts the whole firewall decision: with fail-open (the default) the `Middleware` dispatches `FirewallError` and hands the request to the handler without applying the remaining rules; with `setFailOpen(false)` the exception propagates. `Firewall::decide()` always lets it propagate.
 
 ### Dynamic Period (Closure)
 
@@ -76,15 +74,17 @@ $config->throttles->add(
     int|Closure $limit,     // Static int or Closure(ServerRequestInterface): int
     int|Closure $period,    // Static int or Closure(ServerRequestInterface): int
     ?Closure $key = null,   // Closure(ServerRequestInterface): ?string
+    ?Closure $scope = null, // Closure(ServerRequestInterface): bool
 ): ThrottleSection
 ```
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `$name` | `string` | Rule name (appears in headers and events) |
-| `$limit` | `int\|Closure` | Maximum requests in the period. Closure receives the request. |
-| `$period` | `int\|Closure` | Time window in seconds. Closure receives the request. |
+| `$limit` | `int\|Closure` | Maximum requests in the period, `>= 0`. Closure receives the request. |
+| `$period` | `int\|Closure` | Time window in seconds, `>= 1`. Closure receives the request. |
 | `$key` | `?Closure` | Key extractor; return `null` to skip this rule. Omit to default to the client IP (Config IP resolver, else REMOTE_ADDR). |
+| `$scope` | `?Closure` | Return `false` to skip this rule for the request. Omit to count all requests. |
 
 ## Sliding Window
 
@@ -140,7 +140,7 @@ The method signature is identical to `add()`; the only difference is the interna
 |--------|-------------|----------------|
 | Accuracy | Can allow ~2x burst at boundary | Smooth, consistent rate |
 | Cache entries | 1 per key | 2 per key (current + previous) |
-| Performance | Slightly faster | Slightly more cache reads |
+| Cache operations per request | One atomic increment and one TTL read (`CounterStoreInterface` backend) | Two reads and one write, not atomic |
 | Best for | Simple rate limiting, internal APIs | Public APIs, strict limit enforcement |
 
 ::: tip
@@ -170,14 +170,16 @@ $config->throttles->multi(
     string $name,
     array $windowLimits,   // array<int period, int limit>
     ?Closure $key = null,
+    ?Closure $scope = null,
 ): ThrottleSection
 ```
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `$name` | `string` | Base name. Sub-rules are named `{name}:{period}s`. |
-| `$windowLimits` | `array<int, int>` | Map of period (seconds) to limit (max requests). Must not be empty. |
+| `$windowLimits` | `array<int, int>` | Map of period (seconds, `>= 1`) to limit (max requests, `>= 0`). Must not be empty. A violation throws `InvalidArgumentException`. |
 | `$key` | `?Closure` | Key extractor, shared across all sub-rules. Omit to default to the client IP (Config IP resolver, else REMOTE_ADDR). |
+| `$scope` | `?Closure` | Scope filter, shared across all sub-rules. |
 
 ### Naming Convention
 
@@ -394,7 +396,7 @@ $firewall->resetAll();
 
 5. **Enable rate limit headers.** Call `$config->enableRateLimitHeaders()` to expose `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset` headers. This helps well-behaved API clients self-throttle.
 
-6. **Prefer dynamic closures over multiple rules.** A single rule with a closure limit is simpler to maintain than multiple rules with null-routing key closures.
+6. **Prefer dynamic closures over multiple rules.** A single rule with a closure limit is simpler to maintain than one scoped rule per tier.
 
 7. **Use sliding windows for public APIs.** If your API is consumed by third parties, sliding windows provide more predictable behavior and prevent boundary exploitation.
 

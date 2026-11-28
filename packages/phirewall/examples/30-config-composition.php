@@ -52,7 +52,6 @@ $vendorBaseline = (new Config($cache))->with(PortableConfig::create()
     ->throttle('api', limit: 100, period: 60, key: PortableConfig::keyHashedHeader('X-Api-Key'), sliding: true)
     ->patternBlocklist('threats', [
         PortableConfig::patternEntry(PatternKind::PATH_EXACT, '/.env'),
-        PortableConfig::patternEntry(PatternKind::PATH_REGEX, '#/\.git(/|$)#'),
     ]));
 
 // ─────────────────────────────────────────────────────────────────────────

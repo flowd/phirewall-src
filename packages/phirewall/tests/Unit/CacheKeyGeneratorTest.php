@@ -32,7 +32,7 @@ final class CacheKeyGeneratorTest extends TestCase
     {
         yield ['simple'];
         yield ['api:p60'];                // dynamic-period rule name (contains a colon)
-        yield ['api:60s'];                // multiThrottle sub-rule name
+        yield ['api:60s'];                // throttles->multi() sub-rule name
         yield ['rule with spaces'];
         yield ['rule/with\\slashes'];
         yield ['weird{}()@:name'];

@@ -35,7 +35,7 @@ features:
     details: Ready-made, serializable rule bundles you can layer, compose, and override by name.
   - icon: "\uD83D\uDCE6"
     title: PSR-15 Compatible
-    details: "Works with any PSR-15 framework: Laravel, Symfony, Slim, TYPO3, Mezzio, and more."
+    details: "Works with any PSR-15 pipeline (Slim, Mezzio, TYPO3), and with Laravel and Symfony through the PSR-7 bridge."
   - icon: "💾"
     title: Flexible Storage
     details: "PSR-16 cache backends included: in-memory, APCu, Redis, and PDO."

@@ -19,11 +19,11 @@ $dispatcher = /* your PSR-14 event dispatcher */;
 $config = new Config(new InMemoryCache(), $dispatcher);
 ```
 
-If no dispatcher is provided, events are silently skipped with zero overhead. This means observability is entirely opt-in: your firewall runs at full speed with no event overhead until you plug in a dispatcher.
+If no dispatcher is provided, events are not dispatched.
 
 ## PSR-14 Events
 
-All events are dispatched **synchronously** during request processing. Every event carries the original `ServerRequestInterface` for context (except `PerformanceMeasured`, which carries the decision path and timing).
+All events are dispatched **synchronously** during request processing, in pipeline order (`TrackHit` first, `PerformanceMeasured` last). `Fail2BanBanned` and `Allow2BanBanned` caused by [`RequestContext`](/advanced/request-context) signals come after `PerformanceMeasured`, once the handler has returned. An exception thrown by a listener is treated like any other firewall error (see [`FirewallError`](#firewallerror)). Every event carries the original `ServerRequestInterface` for context (except `PerformanceMeasured`, which carries the decision path and timing).
 
 ### Event Summary
 
@@ -35,10 +35,10 @@ All events are dispatched **synchronously** during request processing. Every eve
 | `Fail2BanMatched` | Fail2Ban filter matches and blocks a request below the ban threshold | `rule`, `key`, `threshold`, `period`, `count`, `serverRequest` |
 | `Fail2BanBanned` | Key banned after reaching the failure threshold | `rule`, `key`, `threshold`, `period`, `banSeconds`, `count`, `serverRequest` |
 | `Fail2BanBlocked` | Request blocked because its key is already banned by Fail2Ban | `rule`, `key`, `serverRequest` |
-| `Allow2BanBanned` | Key banned after exceeding request threshold | `rule`, `key`, `threshold`, `period`, `banSeconds`, `count`, `serverRequest` |
+| `Allow2BanBanned` | Key banned after reaching the request threshold | `rule`, `key`, `threshold`, `period`, `banSeconds`, `count`, `serverRequest` |
 | `Allow2BanBlocked` | Request blocked because its key is already banned by Allow2Ban | `rule`, `key`, `serverRequest` |
-| `TrackHit` | Tracking rule filter matches | `rule`, `key`, `period`, `count`, `limit`, `thresholdReached`, `serverRequest` |
-| `FirewallError` | Error in fail-open mode (cache failure, etc.) | `exception`, `serverRequest` |
+| `TrackHit` | Tracking rule filter matches and the key is not `null` | `rule`, `key`, `period`, `count`, `limit`, `thresholdReached`, `serverRequest` |
+| `FirewallError` | Error in fail-open mode (cache failure, etc.), dispatched by `Middleware` | `exception`, `serverRequest` |
 | `PerformanceMeasured` | After every firewall decision | `decisionPath`, `durationMicros`, `ruleName` |
 
 All event classes live in the `Flowd\Phirewall\Events` namespace and are `readonly`.
@@ -78,7 +78,7 @@ $event->rule;           // string - Rule name
 $event->key;            // string - Throttle key (e.g., IP address)
 $event->limit;          // int - Configured limit
 $event->period;         // int - Window size in seconds
-$event->count;          // int - Current request count
+$event->count;          // int - Current request count (sliding window: rounded-up estimate)
 $event->retryAfter;     // int - Seconds until the window resets
 $event->serverRequest;  // ServerRequestInterface
 ```
@@ -176,7 +176,7 @@ Use `thresholdReached` to filter noise in your alerting system. Events always fi
 
 ### FirewallError
 
-Dispatched when the firewall encounters an error during request evaluation **in fail-open mode** (the default). The request is allowed through to prevent a cache or storage outage from taking down your application.
+Dispatched by `Middleware` when the firewall throws **in fail-open mode** (the default): during request evaluation, the request is passed to the handler without the remaining rules; while processing [recorded signals](/advanced/request-context#fail-open-behavior), the handler's response is returned. `Firewall::decide()` never dispatches it; it lets the exception propagate. An exception thrown by a `FirewallError` listener is swallowed.
 
 ```php
 use Flowd\Phirewall\Events\FirewallError;
@@ -191,7 +191,7 @@ $event->serverRequest;  // ServerRequestInterface
 
 ### PerformanceMeasured
 
-Dispatched **after every single firewall decision**, regardless of outcome. This event is the only one that fires on every request, making it the best source for latency metrics and overall throughput monitoring.
+Dispatched at the end of every `Firewall::decide()` call, regardless of outcome. It is not dispatched when the firewall is disabled (`$config->disable()`) or when evaluation throws (see `FirewallError`). It is the source for latency metrics and throughput monitoring.
 
 ```php
 use Flowd\Phirewall\Events\PerformanceMeasured;
@@ -222,7 +222,7 @@ Since this event fires on every request, expensive operations in its handler dir
 
 ## Diagnostics Counters
 
-Phirewall provides a built-in `DiagnosticsCounters` class that collects lightweight, in-memory counters for every decision category, perfect for health endpoints, dashboards, and quick debugging.
+`DiagnosticsCounters` collects in-memory counters per decision category. They cover the requests handled by the object since it was created: in a long-running worker all of them, under PHP-FPM only the current request.
 
 `DiagnosticsCounters` is an observer, not a dispatcher. To use it, wrap it with `DiagnosticsDispatcher`:
 
@@ -260,7 +260,7 @@ $config = new Config(new InMemoryCache(), $dispatcher);
 $allCounters = $counters->all();
 ```
 
-Returns an array organized by category, each with a total and a per-rule breakdown:
+Returns an array organized by category, each with a total and a per-rule breakdown. A category appears once its first event has been counted. `by_rule` holds at most 100 rules per category; further rules count only towards `total`.
 
 ```php
 [
@@ -302,7 +302,7 @@ The `passed`, `fail2ban_blocked` and `allow2ban_blocked` categories are derived 
 $counters->reset();
 ```
 
-This clears all counters. Useful in tests or if you periodically flush metrics to an external system.
+This clears all counters.
 
 ::: tip
 Access the counters from the dispatcher at any time via `$dispatcher->counters()`.
@@ -311,8 +311,6 @@ Access the counters from the dispatcher at any time via `$dispatcher->counters()
 ## Integration Examples
 
 ### Minimal Dispatcher
-
-A minimal dispatcher for quick debugging:
 
 ```php
 use Psr\EventDispatcher\EventDispatcherInterface;
@@ -328,9 +326,10 @@ $dispatcher = new class implements EventDispatcherInterface {
 
 ### Monolog Integration
 
-Logging with different severity levels for different event types:
+Logging with different severity levels for different event types (Monolog 3; the `Level` enum does not exist in Monolog 2):
 
 ```php
+use Monolog\Level;
 use Monolog\Logger;
 use Monolog\Handler\StreamHandler;
 use Flowd\Phirewall\Events\BlocklistMatched;
@@ -342,8 +341,8 @@ use Flowd\Phirewall\Events\FirewallError;
 use Psr\EventDispatcher\EventDispatcherInterface;
 
 $logger = new Logger('phirewall');
-$logger->pushHandler(new StreamHandler('/var/log/phirewall.log', Logger::INFO));
-$logger->pushHandler(new StreamHandler('/var/log/phirewall-attacks.log', Logger::WARNING));
+$logger->pushHandler(new StreamHandler('/var/log/phirewall.log', Level::Info));
+$logger->pushHandler(new StreamHandler('/var/log/phirewall-attacks.log', Level::Warning));
 
 $dispatcher = new class ($logger) implements EventDispatcherInterface {
     public function __construct(private Logger $logger) {}
@@ -532,6 +531,8 @@ $dispatcher = new class ($registry) implements EventDispatcherInterface {
 You can serve the built-in `DiagnosticsCounters` as a Prometheus-compatible text endpoint without any external metrics library:
 
 ```php
+use Nyholm\Psr7\Response;
+
 // In a /metrics route handler
 // $counters is the DiagnosticsCounters instance from setup above
 $allCounters = $counters->all();
@@ -619,7 +620,7 @@ $dispatcher = new class implements EventDispatcherInterface {
             $log['latency_us'] = $event->durationMicros;
         }
 
-        fwrite(STDOUT, json_encode($log) . "\n");
+        fwrite(STDOUT, json_encode($log, JSON_UNESCAPED_SLASHES) . "\n");
         return $event;
     }
 };
@@ -631,47 +632,9 @@ This produces one JSON line per event:
 {"timestamp":"2025-03-25T12:00:00+00:00","event":"ThrottleExceeded","rule":"ip-limit","request":{"method":"GET","path":"/api/users","ip":"192.168.1.100","user_agent":"curl/8.0"},"limit":100,"count":101,"retry_after":45}
 ```
 
-## Track Rule Alerting
-
-Track rules with a `limit` parameter are ideal for threshold-based alerting without blocking. The event fires on every matching request, but the `thresholdReached` flag tells you when the count has crossed the threshold.
-
-```php
-use Flowd\Phirewall\Events\TrackHit;
-use Psr\EventDispatcher\EventDispatcherInterface;
-
-$dispatcher = new class implements EventDispatcherInterface {
-    public function dispatch(object $event): object
-    {
-        // Only alert when a track threshold is first reached
-        if ($event instanceof TrackHit
-            && $event->thresholdReached
-            && $event->count === $event->limit  // alert exactly once
-        ) {
-            $this->sendAlert(sprintf(
-                'Suspicious activity: rule=%s key=%s count=%d (threshold=%d)',
-                $event->rule,
-                $event->key,
-                $event->count,
-                $event->limit,
-            ));
-        }
-
-        return $event;
-    }
-
-    private function sendAlert(string $message): void
-    {
-        // Your alerting logic here (Slack, PagerDuty, email, etc.)
-        error_log('[ALERT] ' . $message);
-    }
-};
-```
-
-See [Track & Notifications](/advanced/track-notifications) for more alerting patterns including Slack webhooks, queue-based notifications, and email alerts.
-
 ## Testing Events
 
-Verify that your firewall dispatches the expected events. The `Firewall` class is the core decision engine used internally by `Middleware`. You can use it directly in tests when you do not need a full PSR-15 pipeline:
+`Firewall` is the decision engine `Middleware` uses. Test events against it directly when you do not need a PSR-15 pipeline:
 
 ```php
 use PHPUnit\Framework\TestCase;

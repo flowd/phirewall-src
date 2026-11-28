@@ -34,8 +34,8 @@ Two things stand out:
   reach your application, so under attack the firewall saves far more time
   than it costs.
 
-Absolute numbers depend on your hardware and PHP build. Reproduce them on
-your own machine with the bundled benchmarks:
+Absolute numbers depend on your hardware and PHP build. The bundled scripts
+measure similar rule scenarios and the store backends on your own machine:
 
 ```bash
 XDEBUG_MODE=off php examples/20-rule-benchmarks.php   # rule scenarios
@@ -46,8 +46,10 @@ XDEBUG_MODE=off php examples/13-benchmarks.php        # store backends
 
 The table above uses the in-process `InMemoryCache`. The counter rules
 (fail2ban, allow2ban, throttle, track) are the ones that talk to the
-[store](/features/storage): every request pays one ban lookup per ban-capable
-rule, and requests a counter rule matches additionally pay a counter write.
+[store](/features/storage): every request pays one batched ban lookup for
+the fail2ban rules and one for the allow2ban rules (one `getMultiple()` each,
+however many rules), and requests a counter rule matches additionally pay a
+counter write.
 The same scenarios per store, measured inside a Docker setup where Redis and
 MariaDB run as separate containers:
 
@@ -128,8 +130,8 @@ table into the request, and that depends on where the list comes from:
 |---------------------|----------------------------------:|-----------------:|--------------------:|
 | `blocklists->ip()` with 5 entries | 0.03 ms | 0.02 ms | 0.5 us |
 | `blocklists->ip()` with 2,200 networks | 0.1 ms | 0.6 ms | 0.7 us |
-| `blocklists->ip()` with 18,640 addresses | 0.4 ms | 1.4 ms | 0.3 us |
-| [Bad-IP preset](/features/bad-ip-preset) (18,640 addresses) | 0.05 ms | 2.1 ms | 0.3 us |
+| `blocklists->ip()` with about 18,000 addresses | 0.4 ms | 1.4 ms | 0.3 us |
+| [Bad-IP preset](/features/bad-ip-preset) (about 18,000 addresses) | 0.05 ms | 2.1 ms | 0.3 us |
 
 Measured as the difference to a firewall without rules, on PHP 8.5 with
 OPcache in a Linux container on an ARM machine, code on local disk. The
@@ -140,7 +142,7 @@ firewall that is already built.
 
 A list passed as an array is read once per request, to check its entries and
 to find its table in the [compiled data cache](/advanced/presets#caching-expensive-preset-data);
-that is the 0.4 ms for 18,640 addresses. A list that lives in a file, like
+that is the 0.4 ms for about 18,000 addresses. A list that lives in a file, like
 the snapshot of the bad-IP preset, is recognised by the file's modification
 time and size instead, and its table comes out of the cache ready to use.
 
