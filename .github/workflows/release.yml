@@ -2,8 +2,8 @@ name: Release
 
 # A release is a merged pull request from a release/X.Y.Z branch of this repository (created
 # by bin/release, never a fork).
-# Merging it tags the merge commit, publishes the packages to their mirrors and creates
-# the GitHub release.
+# Merging it tags the merge commit, publishes the packages to their mirrors, creates
+# the GitHub release and rebuilds the docs site of all release lines.
 #
 # Releases are made from main. A maintenance branch X.Y (e.g. 0.11) releases the patches of
 # its line (0.11.1, 0.11.2, ...) while main has moved on to the next minor.
@@ -177,3 +177,12 @@ jobs:
             --verify-tag \
             --title "${VERSION}" \
             --generate-notes
+
+  # The tag pushed with the default token starts no other workflow, so the docs are called here.
+  # After a release from a maintenance branch, docs.yml of main runs on its own: it starts
+  # whenever Release has run on a maintenance branch.
+  docs:
+    name: Docs ${{ needs.detect.outputs.version }}
+    needs: [detect, github-release]
+    if: github.ref_name == github.event.repository.default_branch
+    uses: ./.github/workflows/docs.yml

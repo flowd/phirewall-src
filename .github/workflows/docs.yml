@@ -1,15 +1,30 @@
 name: Build Docs
 
+# A pull request builds its own tree (with the dead-link check). Everything else builds the site
+# of every release line with bin/build-docs and uploads the assembled tree:
+#   - a push to main that touches the docs,
+#   - a push to a maintenance branch X.Y: the copy of this file on that branch is not used, a
+#     push there runs Release, whose completion starts this file of the default branch,
+#   - a release: release.yml calls this file once the tag exists,
+#   - a manual run.
 on:
   push:
     branches: [ main ]
     paths:
       - 'docs-site/**'
+      - 'bin/build-docs'
       - '.github/workflows/docs.yml'
   pull_request:
     paths:
       - 'docs-site/**'
+      - 'bin/build-docs'
       - '.github/workflows/docs.yml'
+  workflow_run:
+    workflows: [ Release ]
+    types: [ completed ]
+    branches: [ '[0-9]+.[0-9]+' ]
+  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -23,6 +38,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # bin/build-docs reads the tags and the maintenance branches
+          fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
       - uses: pnpm/action-setup@v6
         name: Install pnpm
         with:
@@ -30,10 +48,23 @@ jobs:
           package_json_file: docs-site/package.json
           cache: true
           cache_dependency_path: docs-site/pnpm-lock.yaml
-      - run: pnpm ci
-      - run: pnpm run build
+
+      - name: Build the pull request
+        if: github.event_name == 'pull_request'
+        run: |
+          pnpm ci
+          pnpm run build
+
+      - name: Build all release lines
+        if: github.event_name != 'pull_request'
+        working-directory: .
+        run: bin/build-docs --out docs-site/docs/.vitepress/dist
+
       - uses: actions/upload-artifact@v4
         with:
           name: docs-dist
           path: docs-site/docs/.vitepress/dist
           retention-days: 30
+
+      # Deployment of phirewall.de is not part of this repository. A deploy step for the assembled
+      # tree (pushes only, not pull requests) goes here.
