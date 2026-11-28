@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+#
+# Start the production image of the docs site and check what a deployment relies on.
+#
+# Usage:
+#   docs-site/docker/production/smoke-test <image> [--port <port>]
+#
+# The container runs as the user of the image with a read-only root filesystem, no capabilities
+# and no-new-privileges. Checked: the user is not root, /healthz, the home page, a page, a hashed
+# asset with its cache header, and for the root and every path in versions.json (if the image has
+# one) that an unknown page answers 404 with the 404 page of that path. The container is removed
+# on exit.
+
+set -euo pipefail
+
+IMAGE="${1:?usage: smoke-test <image> [--port <port>]}"
+PORT=18080
+[[ "${2:-}" != --port ]] || PORT="${3:?--port needs a number}"
+BASE="http://127.0.0.1:${PORT}"
+
+failures=0
+check() { # message, then a command that succeeds if the check passes
+    local message="$1"
+    shift
+    if "$@"; then
+        echo "ok    ${message}"
+    else
+        echo "FAIL  ${message}"
+        failures=$((failures + 1))
+    fi
+}
+matches() { [[ "$1" =~ $2 ]]; }       # value, regular expression
+contains() { [[ "$1" == *"$2"* ]]; }  # value, text
+
+user="$(docker image inspect --format '{{.Config.User}}' "$IMAGE")"
+check "image user ${user:-(none)} is numeric and not root" matches "$user" '^[1-9][0-9]*(:[0-9]+)?$'
+
+container="$(docker run -d --read-only --cap-drop=ALL --security-opt no-new-privileges \
+    -p "127.0.0.1:${PORT}:8080" "$IMAGE")"
+trap 'docker rm -f "$container" >/dev/null' EXIT
+
+for _ in $(seq 1 50); do
+    curl -fsS -o /dev/null "${BASE}/healthz" 2>/dev/null && break
+    sleep 0.2
+done
+
+status() { curl -s -o /dev/null -w '%{http_code}' "${BASE}$1" || true; }
+header() { curl -s -o /dev/null -D - "${BASE}$1" | tr -d '\r' | sed -n "s/^$2: //Ip" | head -n 1; }
+
+check "/healthz answers 200" test "$(status /healthz)" = 200
+uid="$(docker top "$container" -o pid,uid 2>/dev/null | awk 'NR == 2 { print $2 }' || true)"
+check "the server runs as uid ${uid:-(not running)}" matches "$uid" '^[1-9][0-9]*$'
+
+home="$(curl -s "${BASE}/" || true)"
+check "/ answers 200" test "$(status /)" = 200
+check "/getting-started.html answers 200" test "$(status /getting-started.html)" = 200
+check "pages are revalidated (Cache-Control: no-cache)" test "$(header /getting-started.html Cache-Control)" = no-cache
+
+asset="$(grep -oE '/assets/[^"]+\.js' <<< "$home" | head -n 1 || true)"
+check "asset ${asset:-(none found)} answers 200" test "$(status "${asset:-/assets/}")" = 200
+check "assets are cached as immutable" contains "$(header "${asset:-/assets/}" Cache-Control)" immutable
+
+prefixes=(/)
+if [[ "$(status /versions.json)" == 200 ]]; then
+    mapfile -t prefixes < <(curl -s "${BASE}/versions.json" | grep -oE '"path":"[^"]+"' | cut -d'"' -f4)
+fi
+for prefix in "${prefixes[@]}"; do
+    path="${prefix}no-such-page.html"
+    check "${path} answers 404" test "$(status "$path")" = 404
+    check "${path} is the 404 page of ${prefix}" contains "$(curl -s "${BASE}${path}" || true)" "\"${prefix}assets/"
+done
+
+started="$(date +%s)"
+docker stop "$container" >/dev/null
+check "docker stop ends the server within 8 seconds" test $(($(date +%s) - started)) -lt 8
+
+if (( failures > 0 )); then
+    echo "${failures} check(s) failed" >&2
+    docker logs "$container" >&2 || true
+    exit 1
+fi
+echo "All checks passed."

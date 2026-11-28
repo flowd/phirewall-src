@@ -114,6 +114,19 @@ its last tag. A ref
 needs `docs-site/docs/.vitepress/versioning.ts` to be built under `/X.Y/`: a new maintenance branch created
 from a release tag has it, the branch `0.11` received it by hand.
 
+**Docs image.** `ghcr.io/flowd/phirewall-docs` serves the assembled tree of all release lines with Caddy,
+for `linux/amd64` and `linux/arm64`. It holds the Caddy binary, its configuration and the static files, no
+shell, and runs as user 65532 on port 8080 with a read-only root filesystem:
+`docker run --read-only -p 8080:8080 ghcr.io/flowd/phirewall-docs`. `/healthz` answers 200 for a probe.
+`.github/workflows/docs.yml` builds and pushes it after every build of the tree: a docs push to `main`, a
+release, a push to a maintenance branch, a manual run. Every image is the whole site as of its build, so the
+tags are a build tag `YYYYMMDD-HHMM-<commit>`, `latest` for the newest build, and `X.Y.Z` when a release
+started the build. A pull request builds and tests the image without pushing it. To build it locally, run
+`bin/build-docs` and then `docker build -f docs-site/docker/production/Dockerfile -t phirewall-docs docs-site`.
+Dependabot proposes updates of the Caddy base image (tag and digest), the docs toolchain and the GitHub
+Actions every Monday, and merging one pushes a new image; a weekly scan of `latest` fails on a known
+vulnerability that has a fix.
+
 ## Releases
 
 All packages share one version and one git tag per release (`0.11.0`, no `v` prefix). A release tags the

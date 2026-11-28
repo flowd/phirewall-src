@@ -1,0 +1,49 @@
+# Version updates, as pull requests into main.
+#
+# Composer is left out on purpose: the packages are libraries with wide constraints and no
+# committed lock file, the root composer.json is generated from them by monorepo-builder, and CI
+# tests the lowest and the newest dependencies. Security alerts for Composer work without this
+# file.
+version: 2
+updates:
+  # The production image of the docs site: Caddy, tag and digest of both FROM lines.
+  - package-ecosystem: docker
+    directory: /docs-site/docker/production
+    schedule:
+      interval: weekly
+      day: monday
+      time: '06:00'
+      timezone: Europe/Berlin
+    open-pull-requests-limit: 5
+    labels: [ dependencies ]
+
+  # The docs toolchain (VitePress), locked in pnpm-lock.yaml. VitePress is on the 2.0.0 pre-release
+  # line: Dependabot proposes later 2.0.0 pre-releases and 2.0.0, never the 1.x of the latest tag.
+  - package-ecosystem: npm
+    directory: /docs-site
+    schedule:
+      interval: weekly
+      day: monday
+      time: '06:00'
+      timezone: Europe/Berlin
+    # pnpm refuses packages younger than its minimumReleaseAge
+    cooldown:
+      default-days: 3
+    groups:
+      docs-toolchain:
+        patterns: [ '*' ]
+    open-pull-requests-limit: 5
+    labels: [ dependencies, javascript ]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: '06:00'
+      timezone: Europe/Berlin
+    groups:
+      github-actions:
+        patterns: [ '*' ]
+    open-pull-requests-limit: 5
+    labels: [ dependencies ]
