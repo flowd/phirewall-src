@@ -53,9 +53,9 @@ User-Agents, so they are not matched - set those in `robots.txt`.
 - **User-Agent matching is policy enforcement, not a security control.** It stops honest
   crawlers that send a truthful `User-Agent`; a hostile scraper can send any string. Pair this
   with the OWASP CRS and rate-limit presets for hostile traffic.
-- **Throttles key on the client IP from `REMOTE_ADDR`.** Behind a proxy or CDN that is the proxy
-  address, which buckets every client together. Configure a trusted client-IP resolver on the
-  `Config`, or override the throttle by name.
+- **Throttles key on the client IP from the `Config`'s IP resolver** (`setIpResolver()`), else
+  `REMOTE_ADDR`. Behind a proxy or CDN without a resolver, that is the proxy address, which
+  buckets every client together.
 - The catalogue is opinionated. To keep a crawler you value (for example Amazonbot or
   FacebookBot), override the rule by name with your own narrower list.
 

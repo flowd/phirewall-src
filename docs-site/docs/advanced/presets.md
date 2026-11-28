@@ -4,9 +4,9 @@ outline: deep
 
 # Presets
 
-Presets are ready-to-use rule bundles for recurring scenarios, so you don't have to hand-write the same rules each time. Each preset is a [`PortableConfig`](/advanced/portable-config) returned by an accessor (e.g. `Presets::scannerBlocking()`): plain, inspectable, serializable data you can diff, sign, or layer. Every preset is a `ConfigLayer`, so it composes through the same `Config::with()` call as any other layer.
+Presets are ready-to-use rule bundles for recurring scenarios. Each preset of `Flowd\Phirewall\Preset\Presets` and of the bots package is a [`PortableConfig`](/advanced/portable-config) returned by an accessor (e.g. `Presets::scannerBlocking()`): plain, serializable data you can diff, sign, or layer. The OWASP CRS and bad-IP presets return a `ConfigLayer` that is not portable data.
 
-Apply one or several onto your own cache with [`Config::with()`](/advanced/config-composition); presets are pure data and never receive a cache. Every rule is namespaced `preset.<area>.*`, so a later layer that redefines it by name overrides predictably.
+Apply one or several onto your own cache with [`Config::with()`](/advanced/config-composition); presets never receive a cache. Every rule is namespaced `preset.<area>.*`, so a later layer that redefines it by name overrides predictably.
 
 ## Usage
 
@@ -39,7 +39,7 @@ Preset rules emit the same [observability events](/advanced/observability) as ha
 
 Path presets match the normalised request path, so encoded or dot-segment spellings such as `/%2eenv`, `/%2egit/config` or `/x/../.env` are blocked like `/.env` and `/.git/config`. Case is not normalised; see [Path Normalisation](/features/safelists-blocklists#path-normalisation).
 
-Resolve any preset by name with `Presets::get($name)` (a `PortableConfig`), passing one of the `Presets::names()` constants.
+Resolve any preset by name with `Presets::get($name)` (a `PortableConfig`), passing one of the `Presets::names()` constants; an unknown name throws `InvalidArgumentException`.
 
 ## Conventions and overrides
 
@@ -56,7 +56,7 @@ Resolve any preset by name with `Presets::get($name)` (a `PortableConfig`), pass
 
 This is for rules that are **not yours to edit**: a vendor baseline, a signed `PortableConfig` loaded from a store, another tenant's layer. There you cannot change the call that created the rule, so a later same-named rule is the only hedge - and since no section offers a `removeRule()`, neutralizing an unwanted rule means overriding it with one that never matches.
 
-In a config you assemble yourself you rarely need any of this: do not apply the preset you do not want. The one wrinkle is `scannerBlocking()`, the only shipped preset that bundles more than one rule. If you want just its scanner-UA half, wire that half directly rather than applying the bundle and overriding the other rule:
+In a config you assemble yourself you rarely need any of this: do not apply the preset you do not want. The one wrinkle is `scannerBlocking()`, the only shipped preset that bundles two independent rules. Its `suspicious-headers` rule is the more aggressive of the two: some legitimate API clients, privacy tools, and embedded browsers omit `Accept-*` headers. If your traffic includes such clients, wire the scanner-UA half directly rather than applying the bundle and overriding the other rule:
 
 ```php
 // Instead of Presets::scannerBlocking() plus an override of suspicious-headers:
@@ -69,8 +69,8 @@ That keeps the curated default pattern list and adds no second layer.
 |--------|-----------|--------------|
 | `Presets::scannerBlocking()` | `preset.scanner.known-tools`, `preset.scanner.suspicious-headers` | No parameters. Override by name, or hand-wire `blocklists->knownScanners()` / `suspiciousHeaders()` with your own pattern list. |
 | `Presets::sensitivePathBlocking()` | `preset.sensitive-path.probes` | No parameters. Override by name to add or drop path patterns. |
-| CRS `Presets::blocklist()` | `Presets::BLOCKLIST_RULE_NAME` | `paranoiaLevel:`, `anomalyThreshold:`, `logger:`, `configure:`. An override discards the whole engine - almost never what you want. |
-| CRS `Presets::fail2ban()` | `Presets::FAIL2BAN_RULE_NAME` | The same, plus `threshold:`, `period:`, `ban:`. |
+| CRS `Presets::blocklist()` | `Presets::BLOCKLIST_RULE_NAME` | `paranoiaLevel:`, `anomalyThreshold:`, `rulesDirectory:`, `logger:`, `configure:`. An override discards the whole engine - almost never what you want. |
+| CRS `Presets::fail2ban()` | `Presets::FAIL2BAN_RULE_NAME`, `Presets::FAIL2BAN_WITHOUT_CLIENT_IP_RULE_NAME` (blocks requests without client IP) | The same, plus `threshold:`, `period:`, `ban:`. Neutralizing it takes an override of both names. |
 | Bad-IPs `Presets::blocklist()` | `Presets::BLOCKLIST_RULE` | `dataFile:` for your own snapshot. |
 | Bad-IPs `Presets::track()` | `Presets::TRACK_RULE` | `period:`, `dataFile:`. |
 | Bots `Presets::blockAiCrawlers()` | `Presets::AI_BLOCK_RULE` | No parameters. Override by name to narrow or widen the crawler list. |
@@ -80,8 +80,6 @@ That keeps the curated default pattern list and adds no second layer.
 ::: warning An override is a replacement, not a patch
 The later rule wins whole: you rebuild it and own it from then on. Upstream changes to that rule - new AI-crawler tokens, new scanner patterns, a re-imported CRS snapshot - no longer reach your deployment, silently and without an error. Prefer a parameter or `configure:` wherever one exists, and where you do override, say in a comment which knob was missing.
 :::
-
-> **Note:** `scannerBlocking()`'s `suspicious-headers` rule is the more aggressive of the two: some legitimate API clients, privacy tools, and embedded browsers also omit `Accept-*` headers. If your traffic includes non-browser clients, wire `knownScanners()` alone instead of applying the bundle - or, when the bundle comes from a layer you do not own, override `preset.scanner.suspicious-headers` by name.
 
 ## Versioning and update checks
 
@@ -97,8 +95,6 @@ if (version_compare(Presets::VERSION, $latestFromYourFeed, '<')) {
     // A newer preset catalogue is available; review and upgrade phirewall.
 }
 ```
-
-Fetching `$latestFromYourFeed` is the integrator's job; phirewall hardcodes no remote endpoint.
 
 ## Caching expensive preset data
 
@@ -120,7 +116,7 @@ $ruleData = $cache->load(
 // $ruleData is the plain array your preset builds its matchers from.
 ```
 
-The first level memoizes per process, so a warm PHP-FPM worker pays no parsing cost after its first request. The second level persists a compiled PHP artifact in the given directory and loads it via `include`, so OPcache serves it from shared memory even for cold workers. Editing a source file rebuilds on the next request; long-running workers (FrankenPHP, RoadRunner, Swoole) can additionally drop the in-process level with `CompiledDataCache::clearProcessCache()` when a deployment does not change the source mtimes. A matcher that can tell on its own that its data is out of date, for example by a size it stored with it, calls `forget($identifier)` and loads again.
+An empty `$sourceFiles` list disables invalidation; change the identifier to rebuild. The first level memoizes per process, so a warm PHP-FPM worker pays no parsing cost after its first request. The second level persists a compiled PHP artifact in the given directory and loads it via `include`, so OPcache serves it from shared memory even for cold workers. Editing a source file rebuilds on the next request; long-running workers (FrankenPHP, RoadRunner, Swoole) can additionally drop the in-process level with `CompiledDataCache::clearProcessCache()` when a deployment does not change the source mtimes. A matcher that can tell on its own that its data is out of date, for example by a size it stored with it, calls `forget($identifier)` and loads again.
 
 The cache stores only plain arrays: cache the parsed data your objects are built from, not the objects themselves, and rebuild the objects from the returned array on each load. A builder returning anything but scalars, `null`, or nested arrays makes `load()` throw an `InvalidArgumentException` - unlike the silently degrading cache failures (an unwritable directory, a corrupt artifact), this surfaces a programming error instead of reviving objects through `__set_state()`.
 

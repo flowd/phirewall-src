@@ -1,10 +1,8 @@
 # Phirewall Examples
 
-This directory contains executable examples demonstrating various features of Phirewall.
-
 ## Running Examples
 
-All examples can be run from the project root:
+Run an example from the package root (the directory that contains `examples/` and `vendor/`):
 
 ```bash
 php examples/01-basic-setup.php
@@ -23,19 +21,22 @@ php examples/01-basic-setup.php
 
 | Example | Description |
 |---------|-------------|
-| [02-brute-force-protection.php](02-brute-force-protection.php) | Fail2Ban and throttling for login protection |
+| [02-brute-force-protection.php](02-brute-force-protection.php) | Allow2Ban and throttling for login protection |
 | [03-api-rate-limiting.php](03-api-rate-limiting.php) | Tiered rate limiting for APIs |
 | [06-bot-detection.php](06-bot-detection.php) | Scanner and malicious bot blocking |
 | [07-ip-blocklist.php](07-ip-blocklist.php) | File-backed IP/CIDR/path blocklists |
+| [33-file-ip-blocklist.php](33-file-ip-blocklist.php) | `fileIp()`: addresses and networks in a file, expiring entries, bans added at run time, a missing file |
 | [08-comprehensive-protection.php](08-comprehensive-protection.php) | Production-ready multi-layer protection |
 | [27-request-context.php](27-request-context.php) | RequestContext API for post-handler fail2ban signaling |
+| [34-block-on-signal-ban.php](34-block-on-signal-ban.php) | `enableBlockOnSignalBan()`: the request whose signal imposes the ban gets 403 |
 
 ### Observability
 
 | Example | Description |
 |---------|-------------|
 | [09-observability-monolog.php](09-observability-monolog.php) | Event logging with Monolog |
-| [10-observability-opentelemetry.php](10-observability-opentelemetry.php) | Distributed tracing with OpenTelemetry |
+| [10-observability-opentelemetry.php](10-observability-opentelemetry.php) | Distributed tracing with OpenTelemetry (mock tracer, no dependency) |
+| [35-diagnostics-headers.php](35-diagnostics-headers.php) | `enableDiagnosticsHeaders()`: headers a matcher declares on blocklist and fail2ban blocks |
 
 ### Storage Backends
 
@@ -70,6 +71,7 @@ php examples/01-basic-setup.php
 | [30-config-composition.php](30-config-composition.php) | Layer vendor + environment + tenant + deployment Configs into one effective Config |
 | [31-presets.php](31-presets.php) | Ready-to-use rule bundles (scanner & sensitive-path blocking): standalone use, portable inspection, composition with override-by-name, and the `Presets::VERSION` update check |
 | [32-compiled-data-cache.php](32-compiled-data-cache.php) | Skip re-parsing expensive preset data: per-process memoization, OPcache-served compiled artifact, and mtime-driven rebuilds |
+| [36-request-view.php](36-request-view.php) | `RequestView`: the PSR-7 and server-parameter readings of a request, `inspectServerParameters(false)` |
 
 ## Optional Dependencies
 
@@ -81,9 +83,6 @@ composer require predis/predis
 
 # For Monolog examples
 composer require monolog/monolog
-
-# For OpenTelemetry examples
-composer require open-telemetry/sdk
 ```
 
 ## Quick Start
@@ -96,12 +95,7 @@ composer require open-telemetry/sdk
 
 ## Example Output
 
-Each example produces formatted output showing:
-- Configuration steps
-- Request simulation results
-- Diagnostics and statistics
-
-Example output from `01-basic-setup.php`:
+Output of `01-basic-setup.php`:
 
 ```
 === Phirewall Basic Setup Example ===

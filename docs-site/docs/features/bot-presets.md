@@ -32,10 +32,17 @@ $config = (new Config($cache))->with(
 | `Presets::throttleAiCrawlers(limit, period)` | Rate-limits AI crawlers per client IP; keeps the site indexable. |
 | `Presets::throttleSeoCrawlers(limit, period)` | Rate-limits aggressive SEO/marketing crawlers per client IP. |
 
+The throttles default to `limit: 60, period: 60` (seconds) and use a sliding window. The rules are
+named `preset.bots.ai-block`, `preset.bots.ai-throttle` and `preset.bots.seo-throttle`
+(`Presets::AI_BLOCK_RULE`, `AI_THROTTLE_RULE`, `SEO_THROTTLE_RULE`); a later layer that defines a
+rule of the same name replaces it.
+
 The matched tokens are curated in `CrawlerCatalog` (GPTBot, ClaudeBot, CCBot, PerplexityBot,
 Bytespider, Meta-ExternalAgent, and more for AI; AhrefsBot, SemrushBot, DotBot, and more for
-SEO). General search and link-preview agents (Googlebot, bingbot, Applebot, facebookexternalhit)
-are deliberately excluded, as are robots.txt-only opt-out tokens like `Google-Extended`.
+SEO). A token matches as a whole word of the `User-Agent`, case-insensitively (`\bAhrefsBot\b`).
+Googlebot, bingbot, Applebot and the link-preview agent facebookexternalhit are excluded, as are
+robots.txt-only opt-out tokens like `Google-Extended`. The SEO list includes the search engines
+SeznamBot and Sogou, which are throttled, not blocked.
 
 ## Limits
 

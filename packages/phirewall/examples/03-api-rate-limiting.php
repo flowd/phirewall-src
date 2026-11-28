@@ -6,8 +6,8 @@
  * This example demonstrates tiered rate limiting for APIs with:
  * - Global rate limits per IP
  * - Endpoint-specific limits
- * - Authenticated user higher quotas
- * - API key based limiting
+ * - Per-user and per-API-key counters (in addition to the per-IP limits;
+ *   every throttle applies, so a higher per-user limit does not lift the per-IP one)
  * - Burst detection
  *
  * Run: php examples/03-api-rate-limiting.php
@@ -100,7 +100,7 @@ $config->throttles->add(
 echo "5. Export endpoint: 2 req/5min per IP\n";
 
 // -----------------------------------------------------------------------------
-// Tier 5: Authenticated user limits (higher quota)
+// Tier 5: Per-user limit (counted in addition to the per-IP limits)
 // -----------------------------------------------------------------------------
 $config->throttles->add(
     name: 'authenticated',
@@ -216,10 +216,9 @@ for ($i = 1; $i <= 5; ++$i) {
     $test(sprintf('DELETE /api/items/%d (delete)', $i), 'DELETE', '/api/items/' . $i, [], $writeIp);
 }
 
-echo "\n=== Test 4: Authenticated User (Higher Quota) ===\n";
-echo "User with X-User-Id gets 1000/min instead of 100/min...\n\n";
+echo "\n=== Test 4: Per-User Counter ===\n";
+echo "The per-user counter (1000/min) applies in addition to the per-IP limits (100/min)...\n\n";
 
-// First, exhaust IP limit from an IP
 $authIp = '10.0.0.50';
 $userId = 'user-12345';
 

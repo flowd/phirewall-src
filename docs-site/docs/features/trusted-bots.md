@@ -52,76 +52,34 @@ $config->safelists->addRule(new SafelistRule(
 Safelisting gives verified crawlers unlimited access. If a crawler is well-behaved but you
 still want a ceiling on its request rate, throttle it instead of safelisting it.
 
-Build a throttle whose key closure returns a key only for verified bots and `null` otherwise.
-A `null` key skips the rule, so the limit applies exclusively to real, DNS-verified crawlers
-and never touches ordinary visitors:
+Use the matcher as the throttle's scope. Requests it does not match (ordinary visitors and
+crawlers that fail DNS verification) are not counted by the rule:
 
 ```php
-use Flowd\Phirewall\Http\TrustedProxyResolver;
+use Flowd\Phirewall\Config\Rule\ThrottleRule;
 
-// Pass the IP resolver explicitly: standalone match() falls back to the
-// REMOTE_ADDR peer, which behind a proxy is the proxy and never verifies a
-// crawler. Build it from the same trusted-proxy CIDRs you registered via
-// setIpResolver() (or reuse that resolver instance if you have it to hand).
-$proxyResolver = new TrustedProxyResolver(['10.0.0.0/8', '172.16.0.0/12']);
-
-$trustedBots = new TrustedBotMatcher(
-    cache: $cache,
-    ipResolver: $proxyResolver->resolve(...),
-);
-
-$config->throttles->add(
+$config->throttles->addRule(new ThrottleRule(
     'trusted-bot-rate',
     limit: 60,
     period: 60,
-    key: fn($request): ?string =>
-        $trustedBots->match($request)->isMatch() ? 'trusted-bot' : null,
-);
+    keyExtractor: null,
+    scope: new TrustedBotMatcher(cache: $cache),
+));
 ```
 
-Calling `match()` on a matcher you hold yourself does **not** autowire the Config's IP resolver;
-only `TrustedBotMatcher` instances registered as safelist or blocklist rules receive it during
-evaluation. For a standalone `match()` in a throttle key closure, pass `ipResolver:` explicitly
-(as above) so rDNS verification runs against the real client IP behind a proxy.
+As a throttle scope, like on a safelist or blocklist and as a fail2ban, allow2ban or track
+filter, the matcher resolves the client IP through the `Config`'s IP resolver. The rule has no
+key, so each verified crawler IP gets its own bucket. For one bucket shared by all verified
+crawlers, pass `keyExtractor: new ClosureKeyExtractor(fn($request): string => 'trusted-bot')`
+(`Flowd\Phirewall\Config\ClosureKeyExtractor`).
 
-`match()` returns a `MatchResult`; check it with `->isMatch()`. The key you return decides how
-the limit is bucketed:
+Calling `match()` yourself, for example in a key closure, does not use the `Config`'s resolver;
+pass `ipResolver:` to the constructor in that case.
 
-- A constant like `'trusted-bot'` shares one bucket across every verified crawler (a global
-  cap on all trusted bots combined).
-- The client IP gives each verified crawler IP its own cap. The raw `REMOTE_ADDR` peer address
-  is the connecting peer; behind a proxy or CDN that is the proxy's address. Keep proxy trust
-  configured in one place: reuse the resolver instance you registered via `setIpResolver()` and
-  return `$resolver->resolve($request)` from the key closure to bucket on the real client. Read
-  `$request->getServerParams()['REMOTE_ADDR']` directly if you need the raw peer address.
-- A per-bot token gives each crawler family a separate cap.
-
-## Custom bots
-
-To recognise your own crawlers, pass additional entries as the first `TrustedBotMatcher`
-argument. Each entry pairs a User-Agent token with the hostname suffix its IPs must resolve to:
-
-```php
-new TrustedBotMatcher(
-    [['ua' => 'mycompany-crawler', 'hostname' => '.crawler.mycompany.com']],
-    cache: $cache,
-);
-```
-
-The hostname suffix must start with a dot. The leading dot anchors the match to the domain
-boundary, so `evil-crawler.mycompany.com.attacker.test` cannot pose as a subdomain of
-`.crawler.mycompany.com`.
-
-## DNS caching
-
-Every verification does a reverse and a forward DNS lookup. Pass a PSR-16 cache so those
-lookups are memoised: successful results are cached for 24 hours by default and negative
-results for 5 minutes. Without a cache, every request from a candidate bot triggers live DNS
-calls on the request path.
+Constructor arguments, the built-in bots, custom bots and the DNS cache TTLs are described in
+[Bot Detection › Trusted Bot Verification](/features/bot-detection#trusted-bot-verification-rdns).
 
 ## Ordering
 
-Place the trusted-bot safelist **before** your blocklists and throttles. Safelist rules run
-first, so a verified crawler passes through before a scanner or suspicious-header rule can
-catch it. If the blocklist ran first, a legitimate crawler could be blocked before
-verification ever happened.
+Safelist rules are evaluated before blocklists and throttles, whatever order you register
+them in, so a verified crawler passes before a scanner or suspicious-header rule can catch it.

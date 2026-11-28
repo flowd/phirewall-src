@@ -8,10 +8,10 @@ The `RequestContext` API lets your application signal post-handler events (fail2
 
 ## The Problem
 
-Standard fail2ban rules use a filter predicate that evaluates the incoming request. It cannot distinguish between successful and failed logins, and from 0.8 a fail2ban filter blocks **every** match, so this rule would reject the first legitimate login attempt with `403`:
+Standard fail2ban rules use a filter predicate that evaluates the incoming request. It cannot distinguish between successful and failed logins, and a fail2ban filter blocks **every** match, so this rule would reject the first legitimate login attempt with `403`:
 
 ```php
-// Problem: from 0.8 this blocks EVERY POST to /login (including the first
+// Problem: this blocks EVERY POST to /login (including the first
 // legitimate one), because a fail2ban match is always blocked.
 $config->fail2ban->add('login',
     threshold: 5, period: 300, ban: 3600,
@@ -24,27 +24,12 @@ With `RequestContext`, the fail2ban filter stays closed (`fn() => false`) so not
 
 ## How It Works
 
-The flow has three stages:
-
-```text
-1. Middleware evaluates request
-   └── Attaches a mutable RequestContext to the PSR-7 request attribute
-
-2. Handler runs your application logic
-   └── Retrieves the context and calls recordFailure() / recordHit() if needed
-
-3. Middleware runs post-handler processing
-   └── Routes each recorded signal to its fail2ban or allow2ban evaluator
-```
-
-Here is what happens step by step:
-
 1. The middleware calls the firewall's `decide()` method on the incoming request
 2. If the request passes (is not blocked), the middleware creates a `RequestContext` and attaches it to the request as a PSR-7 attribute named `phirewall.context`
 3. Your handler receives the request with the attached context
 4. If your handler determines that the request represents a failure (wrong password, invalid API key, etc.), it calls `$context->recordFailure('rule-name')`. For an allow2ban hit, it calls `$context->recordHit('rule-name')` instead. The key is derived from the matching rule's `keyExtractor`; pass an explicit second argument (`$key`) only when the handler knows a value the firewall cannot derive (e.g. a user id from a session).
-5. After your handler returns a response, the middleware processes each recorded signal through the matching counter engine (fail2ban or allow2ban)
-6. If the count crosses the threshold, the key is banned for future requests
+5. After your handler returns a response, the middleware processes the recorded signals in order through the matching counter engine (fail2ban or allow2ban). A signal is skipped when its rule name is unknown, its key resolves to `null` or `''`, or the key is already banned by that rule. If the handler throws, no signal is processed.
+6. If the count reaches the threshold, the key is banned for future requests
 
 By default the banning signal never changes the current response: the handler's response is delivered as-is and the ban takes effect from the next request. Opt in to a 403 for the banning request itself with `$config->enableBlockOnSignalBan()` (portable option `blockOnSignalBan`) - the middleware then replaces the handler response with the regular blocked response, including `Retry-After` for allow2ban bans.
 
@@ -213,9 +198,8 @@ $context = $request->getAttribute(RequestContext::ATTRIBUTE_NAME);
 if ($context !== null) {
     $result = $context->getResult();
 
-    $result->outcome->value;  // 'pass', 'safelisted', etc.
-    $result->isPass();        // true if the request was allowed through
-    $result->rule;            // Name of the matching rule (null if the request passed)
+    $result->outcome->value;  // 'pass' or 'safelisted' (the handler runs only for these)
+    $result->rule;            // Name of the safelist rule (null for 'pass')
 }
 ```
 
@@ -234,7 +218,7 @@ $context?->recordFailure('login-failures');
 $context?->recordHit('expensive-endpoint');
 ```
 
-If the middleware is not present, `$context` is `null` and the calls are silently skipped: no errors, no side effects. This makes your handler safe to use with or without Phirewall.
+If the middleware is not present, `$context` is `null` and the calls are skipped.
 
 ## Complete Example
 
@@ -343,7 +327,7 @@ See [Getting Started: Fail-Open / Fail-Closed](/getting-started#fail-open-fail-c
 | **RequestContext** | Failures require application logic, and legitimate requests must not be blocked | Ban after 3 failed password attempts |
 
 ### Use a Fail2Ban filter when:
-- The request URI, method, or headers alone identify malicious traffic that you want blocked immediately (every match is blocked from 0.8)
+- The request URI, method, or headers alone identify malicious traffic that you want blocked immediately (every match is blocked)
 - You do not need to inspect the response or run business logic
 
 ### Use RequestContext when:

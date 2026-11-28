@@ -54,6 +54,10 @@ positives:
 bin/badip-import --level=4
 ```
 
+`Presets::blocklist()` and `Presets::track(period)` (default `3600` seconds) take an optional
+`$dataFile`: import a list of your own with `bin/badip-import --dest=<dir>` and pass
+`<dir>/bad-ips.data`.
+
 ## Limits
 
 - **The blocklist matches the resolved client IP** (the `Config`'s IP resolver, falling back to

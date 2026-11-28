@@ -55,7 +55,7 @@ $portableConfig = PortableConfig::create()
     // A pattern blocklist, the kind of catalogue you would keep in a database.
     ->patternBlocklist('threats', [
         PortableConfig::patternEntry(PatternKind::CIDR, '10.66.0.0/16'),
-        PortableConfig::patternEntry(PatternKind::PATH_EXACT, '/.env'),
+        PortableConfig::patternEntry(PatternKind::PATH_EXACT, '/backup.sql'),
         PortableConfig::patternEntry(PatternKind::PATH_REGEX, '#/\.git(/|$)#'),
         PortableConfig::patternEntry(PatternKind::HEADER_REGEX, '#sqlmap#i', target: 'User-Agent'),
     ]);
@@ -86,9 +86,9 @@ assertDecision(
 );
 assertDecision(
     $firewall,
-    new ServerRequest('GET', '/.env', [], null, '1.1', ['REMOTE_ADDR' => '198.51.100.7']),
+    new ServerRequest('GET', '/backup.sql', [], null, '1.1', ['REMOTE_ADDR' => '198.51.100.7']),
     'blocked',
-    'pattern blocklist hit (/.env)',
+    'pattern blocklist (/backup.sql)',
 );
 
 echo "\n";

@@ -11,8 +11,9 @@
  * - Firewall decision tracing
  * - Custom span attributes for blocked requests
  *
- * Optional dependency: open-telemetry/sdk
- *   composer require open-telemetry/sdk
+ * The tracer is a mock, so the example runs without OpenTelemetry installed.
+ * The snippet printed at the end shows the calls for the real SDK
+ * (open-telemetry/sdk with open-telemetry/exporter-otlp).
  *
  * Run: php examples/10-observability-opentelemetry.php
  */
@@ -127,8 +128,9 @@ $dispatcher = new class ($mockTracer) implements EventDispatcherInterface {
 
         // Set status based on event type
         $status = match ($eventType) {
-            'BlocklistMatched', 'Fail2BanBanned', 'ThrottleExceeded' => 'BLOCKED',
-            'SafelistMatched', 'RequestPassed' => 'ALLOWED',
+            'BlocklistMatched', 'ThrottleExceeded', 'Fail2BanMatched', 'Fail2BanBanned',
+            'Fail2BanBlocked', 'Allow2BanBanned', 'Allow2BanBlocked' => 'BLOCKED',
+            'SafelistMatched' => 'ALLOWED',
             default => 'OK',
         };
         $span->setStatus($status);
@@ -227,13 +229,14 @@ echo "=== Production Integration ===\n\n";
 echo "To use with real OpenTelemetry SDK:\n\n";
 
 echo <<<'CODE'
-use OpenTelemetry\API\Globals;
+use OpenTelemetry\Contrib\Otlp\OtlpHttpTransportFactory;
+use OpenTelemetry\Contrib\Otlp\SpanExporter;
+use OpenTelemetry\SDK\Trace\SpanProcessor\SimpleSpanProcessor;
 use OpenTelemetry\SDK\Trace\TracerProvider;
-use OpenTelemetry\SDK\Trace\SpanExporter\OtlpHttpExporter;
 
 // Initialize OpenTelemetry
-$exporter = new OtlpHttpExporter('http://collector:4318/v1/traces');
-$tracerProvider = new TracerProvider($exporter);
+$transport = (new OtlpHttpTransportFactory())->create('http://collector:4318/v1/traces', 'application/x-protobuf');
+$tracerProvider = new TracerProvider(new SimpleSpanProcessor(new SpanExporter($transport)));
 $tracer = $tracerProvider->getTracer('phirewall');
 
 // In your event dispatcher:

@@ -132,16 +132,16 @@ $testRequest = function (string $desc, string $ip, array $headers = []) use ($mi
 
     $status = $response->getStatusCode();
     $remaining = $response->getHeaderLine('X-RateLimit-Remaining');
-    $phirewall = $response->getHeaderLine('X-Phirewall');
+    $phirewall = $response->getHeaderLine('X-Phirewall'); // blocklist, throttle, fail2ban, ...
 
     echo sprintf("  %-40s => %d", $desc, $status);
     if ($remaining !== '') {
         echo sprintf(' [remaining: %s]', $remaining);
     }
 
-    if ($phirewall === 'blocked') {
+    if ($phirewall !== '') {
         $rule = $response->getHeaderLine('X-Phirewall-Matched');
-        echo sprintf(' [blocked: %s]', $rule);
+        echo sprintf(' [%s: %s]', $phirewall, $rule);
     }
 
     echo "\n";
@@ -226,7 +226,7 @@ echo "   - Reuse the Predis client across requests\n";
 echo "   - Consider using persistent connections\n\n";
 
 echo "4. Failover Strategy:\n";
-echo "   - Wrap RedisCache in try/catch for graceful degradation\n";
-echo "   - Fall back to InMemoryCache if Redis is unavailable\n\n";
+echo "   - setFailOpen(true) (the default) lets requests through when Redis fails\n";
+echo "     and dispatches a FirewallError event; setFailOpen(false) rethrows\n\n";
 
 echo "=== Example Complete ===\n";

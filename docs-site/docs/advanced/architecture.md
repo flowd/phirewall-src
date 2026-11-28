@@ -76,6 +76,7 @@ The context also provides helper methods:
 
 - `dispatch(object $event): void` - dispatches a PSR-14 event if a dispatcher is configured
 - `responseHeaders(string $type, string $rule): array` - builds `X-Phirewall` response headers when enabled
+- `diagnosticHeaders(?MatchResult $matchResult): array` - returns the matcher's `diagnostic_headers` when enabled (only `X-Phirewall-*` names, never `X-Phirewall-Matched` or `X-Phirewall-Safelist`)
 
 ## Evaluators
 
@@ -89,7 +90,7 @@ Checks safelist rules. On the first match, dispatches `SafelistMatched`, sets th
 
 ### BlocklistEvaluator
 
-Checks blocklist rules. On the first match, dispatches `BlocklistMatched`, sets the decision path to `Blocklisted`, and returns `FirewallResult::blocked()`. Diagnostic headers the matcher declared in its `MatchResult` metadata (`diagnostic_headers`) are copied onto the response when `enableDiagnosticsHeaders()` is active.
+Checks blocklist rules. On the first match, dispatches `BlocklistMatched`, sets the decision path to `Blocklisted`, and returns `FirewallResult::blocked()`. Diagnostic headers the matcher declared in its `MatchResult` metadata (`diagnostic_headers`) are copied onto the response when `enableDiagnosticsHeaders()` is active; `Fail2BanEvaluator` and `Allow2BanEvaluator` do the same for their filter match.
 
 ### Fail2BanEvaluator
 
@@ -106,9 +107,9 @@ See [Request Context](/advanced/request-context) for post-handler failure signal
 
 For each throttle rule:
 
-1. Increments the counter via the configured strategy (fixed or sliding window)
+1. Skips the rule when its `scope` filter does not match or no key resolves; otherwise increments the counter via the configured strategy (fixed or sliding window)
 2. If the count exceeds the limit, dispatches `ThrottleExceeded` and returns `FirewallResult::throttled()` with `Retry-After` and optional `X-RateLimit-*` headers
-3. If the count is within the limit, captures pending rate-limit headers in the context for pass-through responses
+3. If the count is within the limit and rate-limit headers are enabled, captures the first such rule's headers in the context for pass-through responses
 
 ### Allow2BanEvaluator
 

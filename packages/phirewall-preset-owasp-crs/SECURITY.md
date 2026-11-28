@@ -10,11 +10,12 @@ This package is security-sensitive: it parses attacker-controlled request input,
 
 ## Supported Versions
 
-This package is pre-1.0. Only the latest minor release receives security fixes.
+This package is pre-1.0. The latest minor release and the 0.11 line receive security fixes.
 
 | Version | Supported |
 | ------- | --------- |
-| 0.11.x  | Yes       |
+| 0.12.x  | Yes       |
+| 0.11.x  | Security fixes |
 | < 0.11  | No        |
 
 ## Coordinated Disclosure

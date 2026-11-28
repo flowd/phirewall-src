@@ -280,7 +280,7 @@ Some legitimate clients (API tools, embedded browsers, privacy extensions) may o
 
 ### File-Backed IP Blocklist
 
-For simple IP-only blocklists managed via a file, use `fileIp()`. This returns a `FileIpBlocklistStore` that you can use to add and remove IPs programmatically.
+For simple IP-only blocklists managed via a file, use `fileIp()`. This returns a `FileIpBlocklistStore` that you can use to add IPs programmatically.
 
 ```php
 $config->blocklists->fileIp(
@@ -290,7 +290,9 @@ $config->blocklists->fileIp(
 ): FileIpBlocklistStore
 ```
 
-The file is reloaded automatically when its modification time changes, so external tools can update it without restarting your application.
+The file is reloaded automatically when its modification time or its size differs from the last read, so external tools can update it without restarting your application; a rewrite in the same second that keeps the size is not noticed until the file changes again.
+
+Until the file has been read once, every evaluation of the rule reads it and throws when it is missing or unreadable (an empty file is valid): under the default fail-open each such request passes with no rule applied and a `FirewallError` event, with `setFailOpen(false)` the exception propagates on each. After the first read, the file is checked at most once per second, measured by the `Config`'s clock when it has one, and a failed reload keeps the entries last read.
 
 ```php
 $store = $config->blocklists->fileIp('banned-ips', '/var/lib/phirewall/banned.txt');
@@ -309,7 +311,7 @@ $store->addAllWithTtl(['1.2.3.4'], 86400);       // Expires in 24 hours
 $store->pruneExpired();
 ```
 
-The file format is one entry per line, with optional expiry and timestamp fields separated by `|`:
+The file format is one entry per line, with optional expiry and timestamp fields separated by `|`. An entry with an expiry (a Unix timestamp) stops blocking in that second, whether or not the file changes:
 
 ```text
 1.2.3.4
@@ -317,6 +319,8 @@ The file format is one entry per line, with optional expiry and timestamp fields
 10.0.0.0/8||1711843200
 203.0.113.50|1711929600|1711843200
 ```
+
+Lines starting with `#` or `;` are comments. `FileIpBlocklistStore` appends the entries it adds; when it removes expired entries, it rewrites the file without the comments.
 
 ::: warning Protect the blocklist file
 This file holds live security state. Store it **outside your web document root** and restrict access to the application user (e.g. `0750` directory, `0640` file). A world-readable copy leaks every banned/blocked address; a writable one lets a local attacker edit the list, including removing their own ban.

@@ -4,7 +4,7 @@ outline: deep
 
 # Common Attacks
 
-Ready-to-use Phirewall configurations for defending against common web application attacks. Each recipe is self-contained: copy what you need and adapt it to your application.
+Ready-to-use Phirewall configurations for defending against common web application attacks. Blocks without `use` statements continue the block before them.
 
 ## Brute Force Login
 
@@ -79,12 +79,20 @@ $config->throttles->add('account-throttle',
 
 ## SQL Injection
 
-Block common SQL injection patterns using OWASP CRS rules.
-
 ::: tip OWASP CRS is a separate package
 The SecRule engine and CRS presets ship in the companion package. Install it first:
 `composer require flowd/phirewall-preset-owasp-crs`. See [OWASP CRS](/features/owasp-crs) for details.
 :::
+
+The bundled OWASP CRS rules cover SQL injection, XSS, remote code execution and path traversal in one preset:
+
+```php
+use Flowd\PhirewallPresetOwaspCrs\Presets;
+
+$config = $config->with(Presets::blocklist());
+```
+
+The hand-written SecRules in this and the next sections are not CRS rules. They block single attack classes without the bundled rule set and match more loosely: `\bselect\b.*\bfrom\b` below also blocks the search text `select one from the list`.
 
 ```php
 use Flowd\Phirewall\Config\Rule\BlocklistRule;
@@ -355,7 +363,7 @@ $config->throttles->add('write-ops',
 
 ### Allow2Ban for High-Volume Abuse
 
-Ban IPs that exceed a request threshold, regardless of request type:
+Ban IPs that reach a request threshold, regardless of request type:
 
 ```php
 $config->allow2ban->add('volume-ban',
@@ -428,11 +436,8 @@ use Flowd\Phirewall\Config\Rule\SafelistRule;
 use Flowd\Phirewall\Http\TrustedProxyResolver;
 use Flowd\Phirewall\Matchers\TrustedBotMatcher;
 use Flowd\Phirewall\Middleware;
-use Flowd\Phirewall\Config\Rule\BlocklistRule;
-use Flowd\PhirewallPresetOwaspCrs\Engine\CoreRuleSetMatcher;
-use Flowd\PhirewallPresetOwaspCrs\Engine\SecRuleLoader;
+use Flowd\PhirewallPresetOwaspCrs\Presets;
 use Flowd\Phirewall\Store\RedisCache;
-use Psr\Http\Message\ServerRequestInterface;
 use Nyholm\Psr7\Factory\Psr17Factory;
 
 $config = new Config(new RedisCache($redis));
@@ -461,16 +466,9 @@ $config->blocklists->add('scanner-paths', function ($req): bool {
     return false;
 });
 
-// ── Layer 3: OWASP Rules ──────────────────────────────────────────────
-$rules = SecRuleLoader::fromString(<<<'CRS'
-SecRule ARGS "@rx (?i)\bunion\b.*\bselect\b" "id:942100,phase:2,deny,msg:'SQLi'"
-SecRule ARGS "@rx (?i)('\s*(or|and)\s*'|'\s*=\s*')" "id:942110,phase:2,deny,msg:'SQLi'"
-SecRule ARGS "@rx (?i)<script[^>]*>" "id:941100,phase:2,deny,msg:'XSS'"
-SecRule ARGS "@rx (?i)\bon(load|error|click)\s*=" "id:941110,phase:2,deny,msg:'XSS'"
-SecRule ARGS "@rx (?i)(eval|exec|system|shell_exec)\s*\(" "id:933100,phase:2,deny,msg:'RCE'"
-SecRule REQUEST_URI "@rx \.\.[\\/]" "id:930100,phase:2,deny,msg:'Path Traversal'"
-CRS);
-$config->blocklists->addRule(new BlocklistRule('owasp', new CoreRuleSetMatcher($rules)));
+// ── Layer 3: OWASP CRS ────────────────────────────────────────────────
+// with() returns a new Config that keeps the settings and rules above.
+$config = $config->with(Presets::blocklist());
 
 // ── Layer 4: Fail2Ban ─────────────────────────────────────────────────
 // The filter never matches pre-handler; your login handler signals each

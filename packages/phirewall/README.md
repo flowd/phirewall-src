@@ -5,17 +5,16 @@
 
 <img src="docs/assets/logo.svg" width="200" alt="Phirewall Logo" align="right">
 
-**Protect your PHP application from brute force, DDoS, SQL injection, XSS, and bot attacks with a single middleware.**
+**Protect your PHP application from brute force, request floods, SQL injection, XSS, and bot attacks with a single middleware.**
 
-**[Phirewall](https://phirewall.de)** is a PSR-15 middleware that provides comprehensive application-layer protection. It's lightweight, framework-agnostic, and easy to configure.
+**[Phirewall](https://phirewall.de)** is a PSR-15 middleware that provides application-layer protection.
 
 ---
 
 ## Why Phirewall?
 
-- **Simple Setup** - Add protection in minutes with sensible defaults
 - **Multiple Attack Vectors** - Rate limiting, brute force protection, bot detection, and OWASP CRS (the latter via a companion package)
-- **Framework Agnostic** - Works with any PSR-15 compatible framework (Laravel, Symfony, Slim, Mezzio, etc.)
+- **Framework Agnostic** - Works with any PSR-15 pipeline (Slim, Mezzio, ...); Laravel and Symfony through the PSR-7 bridge
 - **Production Ready** - Redis support for multi-server deployments
 - **Observable** - PSR-14 events for logging, metrics, and alerting
 
@@ -90,7 +89,7 @@ The [examples/](examples/) folder contains runnable examples:
 | # | Example | Description |
 |---|---------|-------------|
 | 01 | [basic-setup](examples/01-basic-setup.php) | Minimal configuration to get started |
-| 02 | [brute-force-protection](examples/02-brute-force-protection.php) | Fail2Ban-style login protection |
+| 02 | [brute-force-protection](examples/02-brute-force-protection.php) | Allow2Ban and throttles for login protection |
 | 03 | [api-rate-limiting](examples/03-api-rate-limiting.php) | Tiered rate limits for APIs |
 | 06 | [bot-detection](examples/06-bot-detection.php) | Scanner and malicious bot blocking |
 | 07 | [ip-blocklist](examples/07-ip-blocklist.php) | File-backed IP/CIDR blocklists |
@@ -118,6 +117,10 @@ The [examples/](examples/) folder contains runnable examples:
 | 30 | [config-composition](examples/30-config-composition.php) | Layer vendor + environment + tenant + deployment Configs into one |
 | 31 | [presets](examples/31-presets.php) | Ready-to-use rule bundles: standalone use, portable inspection, composition, and version checks |
 | 32 | [compiled-data-cache](examples/32-compiled-data-cache.php) | Skip re-parsing expensive preset data: process memoization, OPcache artifact, mtime rebuilds |
+| 33 | [file-ip-blocklist](examples/33-file-ip-blocklist.php) | `fileIp()`: addresses and networks in a file, expiring entries, bans added at run time, a missing file |
+| 34 | [block-on-signal-ban](examples/34-block-on-signal-ban.php) | `enableBlockOnSignalBan()`: the request whose signal imposes the ban gets 403 |
+| 35 | [diagnostics-headers](examples/35-diagnostics-headers.php) | `enableDiagnosticsHeaders()`: headers a matcher declares on blocklist and fail2ban blocks |
+| 36 | [request-view](examples/36-request-view.php) | `RequestView`: the PSR-7 and server-parameter readings of a request, `inspectServerParameters(false)` |
 
 ## Features
 
@@ -127,12 +130,12 @@ The [examples/](examples/) folder contains runnable examples:
 |---------|-------------|
 | **Safelists** | Bypass all checks for trusted requests (health checks, internal IPs) |
 | **Blocklists** | Immediately deny suspicious requests (403) |
-| **Throttling** | Fixed and sliding window rate limiting by IP, user, API key, or custom key (429) with dynamic limits and multiThrottle |
+| **Throttling** | Fixed and sliding window rate limiting by IP, user, API key, or custom key (429) with dynamic limits and multiple windows (`throttles->multi()`) |
 | **Fail2Ban** | Block every filter match (403); ban the key after repeated matches. For unambiguously malicious requests (scanner paths) or handler-signaled failures |
 | **Allow2Ban** | Count requests (all, or only those an optional filter matches) and ban after too many; matching requests pass until the threshold. A hard volume cap, or a let-through brute-force counter |
 | **Track with Threshold** | Passive counting with optional alert threshold |
 | **OWASP CRS** | SQL injection, XSS, and more via the companion package [flowd/phirewall-preset-owasp-crs](https://github.com/flowd/phirewall-preset-owasp-crs) |
-| **Pattern Backends** | File/Redis-backed blocklists with IP, CIDR, path, and header patterns |
+| **Pattern Backends** | File-backed or in-memory blocklists with IP, CIDR, path, and header patterns |
 
 ### Matchers
 
@@ -185,9 +188,6 @@ composer require flowd/phirewall
 ```bash
 # For Redis-backed distributed counters (multi-server)
 composer require predis/predis
-
-# For Monolog logging integration
-composer require monolog/monolog
 ```
 
 **APCu**: Enable the PHP extension and set `apc.enable_cli=1` for CLI testing.
@@ -429,7 +429,7 @@ use Flowd\Phirewall\KeyExtractors;
 // Global limit
 $config->throttles->add('global', limit: 1000, period: 60);
 
-// Burst + sustained rate limiting with multiThrottle
+// Burst + sustained rate limiting with multi()
 $config->throttles->multi('api', [
     1  => 5,     // 5 req/s burst
     60 => 200,   // 200 req/min sustained
@@ -492,7 +492,6 @@ because successful attempts count too.
 
 ```php
 $config->allow2ban->add('login-brute-force', threshold: 10, period: 300, banSeconds: 3600,
-    key: fn($request): string => $request->getServerParams()['REMOTE_ADDR'],
     filter: fn($request): bool => $request->getMethod() === 'POST'
         && $request->getUri()->getPath() === '/login',
 );
@@ -501,15 +500,11 @@ $config->allow2ban->add('login-brute-force', threshold: 10, period: 300, banSeco
 ### Bot Detection
 
 ```php
-$scanners = ['sqlmap', 'nikto', 'nmap', 'burp', 'dirbuster'];
+// Block sqlmap, nikto, nmap and other scanner User-Agents (KnownScannerMatcher::DEFAULT_PATTERNS)
+$config->blocklists->knownScanners();
 
-$config->blocklists->add('scanners', function($req) use ($scanners) {
-    $ua = strtolower($req->getHeaderLine('User-Agent'));
-    foreach ($scanners as $scanner) {
-        if (str_contains($ua, $scanner)) return true;
-    }
-    return false;
-});
+// Or your own list, matched case-insensitively as substrings
+$config->blocklists->knownScanners('scanners', ['sqlmap', 'nikto', 'nmap', 'burp', 'dirbuster']);
 ```
 
 ## Development
@@ -524,13 +519,9 @@ composer test:database
 
 # Run performance benchmarks only (no coverage, Xdebug disabled)
 XDEBUG_MODE=off PHIREWALL_RUN_BENCHMARKS=1 vendor/bin/phpunit --group performance --no-coverage
-
-# Fix code style
-composer fix
-
-# Mutation testing
-composer test:mutation
 ```
+
+Code style, static analysis and mutation testing run in the monorepo; see its [README](https://github.com/flowd/phirewall-src#development).
 
 ## Sponsors
 

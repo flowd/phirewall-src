@@ -227,40 +227,4 @@ echo "blocked-paths: " . $pathBackend->count() . " entries\n";
 echo "blocked-headers: " . $headerBackend->count() . " entries\n";
 echo "dynamic-blocks: " . $dynamicBackend->count() . " entries\n";
 
-// =============================================================================
-// USAGE PATTERNS
-// =============================================================================
-
-echo "\n=== Common Usage Patterns ===\n\n";
-
-echo "1. Block cloud provider ranges from sensitive endpoints:\n";
-echo <<<'CODE'
-   $backend = $config->blocklists->inMemoryPatternBackend('cloud-ips', [
-       new PatternEntry(PatternKind::CIDR, '13.32.0.0/15'),   // AWS CloudFront
-       new PatternEntry(PatternKind::CIDR, '34.0.0.0/9'),     // Google Cloud
-       new PatternEntry(PatternKind::CIDR, '40.74.0.0/15'),   // Azure
-   ]);
-CODE;
-echo "\n\n";
-
-echo "2. Allow only specific countries (by known IP ranges):\n";
-echo <<<'CODE'
-   $allowedBackend = $config->blocklists->inMemoryPatternBackend('allowed-ips', [
-       new PatternEntry(PatternKind::CIDR, '...'),  // Your country's ranges
-   ]);
-   // Use as safelist instead of blocklist
-CODE;
-echo "\n\n";
-
-echo "3. Block Tor exit nodes (loaded from external source):\n";
-echo <<<'CODE'
-   $torExits = file('https://check.torproject.org/exit-addresses');
-   $entries = array_map(
-       fn($ip) => new PatternEntry(PatternKind::IP, trim($ip)),
-       $torExits
-   );
-   $backend = $config->blocklists->inMemoryPatternBackend('tor-exits', $entries);
-CODE;
-echo "\n\n";
-
-echo "=== Example Complete ===\n";
+echo "\n=== Example Complete ===\n";

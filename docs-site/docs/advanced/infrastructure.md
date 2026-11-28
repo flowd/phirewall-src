@@ -49,7 +49,7 @@ The built-in `ApacheHtaccessAdapter` maintains a managed section in Apache `.hta
 ### Requirements
 
 - Apache 2.4+ with `mod_authz_core`
-- Write permissions to the `.htaccess` file
+- Write permission on the directory that holds the `.htaccess` file: the adapter writes `.htaccess.tmp.<random>` there and renames it over `.htaccess`, and creates the lock file `.htaccess.lock` next to it
 - `AllowOverride AuthConfig` (or `All`) in the Apache VirtualHost configuration; this also covers the `<If>` section the adapter writes
 
 ### Basic Usage
@@ -94,7 +94,7 @@ $adapter->unblockMany([
 
 ### Generated .htaccess Section
 
-The adapter manages only the content between the `# BEGIN Phirewall` and `# END Phirewall` markers. All other content is preserved:
+The adapter manages only the content between the `# BEGIN Phirewall` and `# END Phirewall` markers. All other content is preserved. A file without markers gets the section appended at its end:
 
 ```apache
 # Your custom rules (preserved)
@@ -140,11 +140,11 @@ Verified against Apache 2.4 (`httpd:2.4`, 2.4.71) with `AllowOverride AuthConfig
 
 ### Upgrading from Older Versions
 
-Earlier versions wrote bare `Require not ip` lines between the markers, which Apache 2.4 rejects with HTTP 500 for the whole directory as soon as the first address is blocked. The adapter still reads that format (`isBlocked()` works on it), and the next `blockIp()`, `unblockIp()`, `blockMany()` or `unblockMany()` call with at least one address rewrites the section into the current form, even when the call does not change the set of blocked addresses (for example re-blocking an already blocked address). `isBlocked()` never writes. To repair a site that currently answers 500 without waiting for the next ban, call `unblockIp()` once with any address, or delete the lines between the markers by hand.
+The adapter reads every `Require not ip` line between the markers and ignores the lines around it, so `isBlocked()` also works on a managed section in another form, such as bare `Require not ip` lines without the wrapper, which Apache 2.4 rejects with HTTP 500 for the whole directory. The next `blockIp()`, `unblockIp()`, `blockMany()` or `unblockMany()` call with at least one address rewrites such a section into the form above, also when the call does not change the set of blocked addresses (for example re-blocking an already blocked address). `isBlocked()` never writes. To rewrite the section without waiting for the next ban, call `unblockIp()` once with any address.
 
 ### Safety Features
 
-- **Atomic writes** - writes to a temporary file first, then renames it (POSIX atomic operation), preserving permissions
+- **Atomic writes** - writes to a temporary file first, then renames it (POSIX atomic operation), preserving the file mode; concurrent writers are serialised with `flock()` on `.htaccess.lock`
 - **IP validation** - all IPs are validated with `filter_var()` before writing; IPv6 addresses are normalized to canonical form to prevent duplicates
 - **Content preservation** - only the managed section between markers is modified; all other `.htaccess` content is untouched
 - **Idempotent operations** - blocking an already-blocked IP is a no-op; duplicates in batch operations are deduplicated
@@ -224,6 +224,8 @@ $config = new Config($cache, $dispatcher);
 4. The listener calls `$adapter->blockIp()` via the non-blocking runner
 5. Subsequent requests from that IP are blocked by Apache before reaching PHP
 
+The listener handles only `Fail2BanBanned` and `BlocklistMatched`; Allow2Ban bans are not mirrored. It never calls `unblockIp()`: an entry stays in `.htaccess` after the Fail2Ban ban has expired.
+
 ::: tip
 The listener swallows exceptions from the adapter to avoid affecting request processing. Infrastructure blocking is a best-effort optimization, not a hard requirement.
 :::
@@ -302,6 +304,11 @@ class NginxBlocklistAdapter implements InfrastructureBlockerInterface
 
     public function blockIp(string $ipAddress): void
     {
+        // The address ends up in nginx configuration: never write anything else.
+        if (filter_var($ipAddress, FILTER_VALIDATE_IP) === false) {
+            throw new \InvalidArgumentException('Invalid IP address: ' . $ipAddress);
+        }
+
         $current = $this->readBlocklist();
         if (!in_array($ipAddress, $current, true)) {
             $current[] = $ipAddress;
@@ -472,53 +479,22 @@ $middleware = new Middleware($config);
 
 ### Apache: 403 Forbidden for All Requests
 
-Check `.htaccess` syntax:
-
-```bash
-apachectl configtest
-```
-
-Verify the managed section has valid directives. If the file is corrupted, delete the section between `# BEGIN Phirewall` and `# END Phirewall` markers.
+Check whether the managed section lists the address of your reverse proxy or load balancer. Behind a proxy, every client reaches Apache from that address: pass a `requestToIp` (for example `(new TrustedProxyResolver([...]))->resolve(...)`) and a `keyToIp` that yield the client address, and remove the entry with `unblockIp()`. Apache compares `Require not ip` with the client address only when `mod_remoteip` is configured; otherwise it compares the proxy address, and mirrored client addresses have no effect.
 
 ### Apache: 500 Internal Server Error After the First Ban
 
 The error log shows `negative Require directive has no effect in <RequireAny> directive`: the managed section was written by an earlier version of the adapter. See [Upgrading from Older Versions](#upgrading-from-older-versions).
 
-### Apache: Require Directive Not Recognized
-
-Enable `mod_authz_core`:
-
-```bash
-a2enmod authz_core
-systemctl restart apache2
-```
-
 ### Permission Denied Writing .htaccess
 
-Ensure the file is writable by the web server user:
-
-```bash
-chown www-data:www-data /var/www/app/public/.htaccess
-chmod 644 /var/www/app/public/.htaccess
-```
-
-### IPv6 Addresses Not Blocking
-
-Ensure Apache is listening on IPv6:
-
-```apache
-Listen 80
-Listen [::]:80
-```
+The adapter throws `RuntimeException` (`Failed to write temp file`, `Failed to open lock file`) when the PHP user cannot create files in the directory of the `.htaccess` file. Write permission on `.htaccess` alone is not enough; see [Requirements](#requirements).
 
 ## Best Practices
 
 1. **Only mirror Fail2Ban bans, not every blocklist hit.** Blocklist rules evaluate patterns that may change frequently. Fail2Ban bans are deliberate and worth persisting at the infrastructure level.
 
-2. **Test in staging first.** Infrastructure changes affect all traffic. Verify your `.htaccess` integration works before deploying to production.
+2. **Remove old entries yourself.** Mirrored entries never expire, so the `.htaccess` file grows with every ban. Remove them with `unblockMany()` from a scheduled job.
 
-3. **Monitor the block list size.** Accumulated bans can grow the `.htaccess` file over time. Implement a periodic cleanup process or use Fail2Ban's `ban` duration to naturally expire bans.
+3. **Use async runners in high-traffic environments.** File writes during request processing add latency. Use a queue-based runner for asynchronous updates.
 
-4. **Use async runners in high-traffic environments.** File writes during request processing add latency. Use a queue-based runner for asynchronous updates.
-
-5. **Validate your IP resolver.** If Fail2Ban keys are not raw IPs (e.g., using a composite key), provide a `keyToIp` callable to extract the IP correctly.
+4. **Validate your IP resolver.** If Fail2Ban keys are not raw IPs (e.g., using a composite key), provide a `keyToIp` callable to extract the IP correctly.

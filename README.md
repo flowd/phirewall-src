@@ -117,6 +117,7 @@ creates `release/X.Y.Z` with one commit that
 - moves the `dev-main` branch alias of all packages to the next minor (`X.(Y+1).x-dev`),
 - renames `## Unreleased` in each `CHANGELOG.md` to `## X.Y.Z - <date>`,
 - regenerates the root `composer.json` and validates the packages,
+- sets the version in the docs site navigation to `vX.Y.Z` (releases from `main` only),
 
 then pushes the branch and opens the pull request with a table of what changed per package (informational
 only). `bin/release --no-push` stops after the commit. The first release needs an explicit version, and

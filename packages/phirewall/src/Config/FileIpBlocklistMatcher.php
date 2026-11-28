@@ -5,31 +5,54 @@ declare(strict_types=1);
 namespace Flowd\Phirewall\Config;
 
 use Flowd\Phirewall\Matchers\ClientIpResolverAware;
+use Flowd\Phirewall\Matchers\ClockAware;
 use Flowd\Phirewall\Matchers\Support\CidrMatcher;
+use Flowd\Phirewall\Store\ClockInterface;
 use Psr\Http\Message\ServerRequestInterface;
 
 /**
  * Request matcher that blocks when the client IP appears in a file-based list.
  *
  * Supports plain IPs (IPv4/IPv6) and CIDR ranges. The file is reloaded when its
- * modification time changes, so third-party generated lists can be swapped in
- * atomically (e.g., via rename) without restarting the process.
+ * modification time or its size differs from the last successful load, so
+ * third-party generated lists can be swapped in atomically (e.g., via rename)
+ * without restarting the process, and an entry appended in the same second as
+ * the last load is still seen. A rewrite in the same second that keeps the size
+ * is not noticed until the file changes again.
  *
  * To avoid blocking I/O on every request and to reduce DoS risk from transient
  * filesystem issues, reload attempts are throttled by a minimal reload interval
  * and the matcher keeps using the last known good state if a reload fails.
+ * Until the file has been read once there is no such state: every evaluation
+ * tries to read it and throws when that fails.
+ *
+ * An entry with an expiry (`ip|expiresAt`) matches while the clock is before
+ * `expiresAt` and stops matching from that second on, whether or not the file
+ * changes in between.
+ *
+ * The interval and the expiry of entries follow the evaluating Config's clock
+ * ({@see ClockAware}), or the system time when it has none.
  */
-final class FileIpBlocklistMatcher implements RequestMatcherInterface, ClientIpResolverAware
+final class FileIpBlocklistMatcher implements RequestMatcherInterface, ClientIpResolverAware, ClockAware
 {
-    /** @var array<string, true> */
+    /**
+     * Canonical address => second from which it no longer matches
+     * (PHP_INT_MAX for an entry without expiry).
+     *
+     * @var array<string, int>
+     */
     private array $exactIps = [];
 
-    /** @var list<array{network:string,bits:int}> */
+    /** @var list<array{network:string,bits:int,expiresAt:int}> */
     private array $cidrBlocks = [];
 
     private ?int $lastModified = null;
 
+    private ?int $lastSize = null;
+
     private ?int $lastReloadAttempt = null;
+
+    private ?ClockInterface $clock = null;
 
     /**
      * @param (callable(ServerRequestInterface): ?string)|null $ipResolver
@@ -62,6 +85,11 @@ final class FileIpBlocklistMatcher implements RequestMatcherInterface, ClientIpR
     /** @var (callable(ServerRequestInterface):?string)|null */
     private $ipResolver;
 
+    public function useClock(?ClockInterface $clock): void
+    {
+        $this->clock = $clock;
+    }
+
     public function match(ServerRequestInterface $serverRequest): MatchResult
     {
         return $this->matchWithResolver($serverRequest, static function (ServerRequestInterface $serverRequest): ?string {
@@ -78,11 +106,12 @@ final class FileIpBlocklistMatcher implements RequestMatcherInterface, ClientIpR
             return MatchResult::noMatch();
         }
 
-        $this->reloadIfChanged();
+        $now = $this->reloadIfChanged();
 
         // Collapse IPv4-mapped IPv6 peers (`::ffff:x.x.x.x`) so a client
         // presented in that form by a dual-stack host still matches IPv4 entries.
-        if (isset($this->exactIps[CidrMatcher::canonicalizeIp($ipAddress)])) {
+        // An entry matches while the clock is before its expiry, as at load.
+        if (($this->exactIps[CidrMatcher::canonicalizeIp($ipAddress)] ?? 0) > $now) {
             return MatchResult::matched('ip_file_blocklist', ['ip' => $ipAddress]);
         }
 
@@ -92,7 +121,7 @@ final class FileIpBlocklistMatcher implements RequestMatcherInterface, ClientIpR
         }
 
         foreach ($this->cidrBlocks as $cidrBlock) {
-            if (CidrMatcher::matches($ipBinary, $cidrBlock)) {
+            if (CidrMatcher::matches($ipBinary, $cidrBlock) && $cidrBlock['expiresAt'] > $now) {
                 return MatchResult::matched('ip_file_blocklist', ['ip' => $ipAddress]);
             }
         }
@@ -100,29 +129,39 @@ final class FileIpBlocklistMatcher implements RequestMatcherInterface, ClientIpR
         return MatchResult::noMatch();
     }
 
-    private function reloadIfChanged(): void
+    /**
+     * @return int the current time, by which entries are matched
+     */
+    private function reloadIfChanged(): int
     {
-        $now = time();
-        if ($this->minReloadIntervalSec > 0 && $this->lastReloadAttempt !== null && ($now - $this->lastReloadAttempt) < $this->minReloadIntervalSec) {
-            return;
+        $now = $this->clock instanceof ClockInterface ? (int) floor($this->clock->now()) : time();
+        // The interval only applies once the file has been read: before that
+        // there are no entries to fall back on, so a skipped attempt would
+        // match the request against an empty list.
+        if ($this->lastModified !== null && $this->minReloadIntervalSec > 0 && $this->lastReloadAttempt !== null && ($now - $this->lastReloadAttempt) < $this->minReloadIntervalSec) {
+            return $now;
         }
 
         $this->lastReloadAttempt = $now;
 
         clearstatcache(false, $this->filePath);
-        $mtime = @filemtime($this->filePath);
-        if ($mtime === false) {
+        $stat = @stat($this->filePath);
+        if ($stat === false) {
             // On first load we must fail hard to avoid using an undefined state.
             if ($this->lastModified === null) {
                 throw new \RuntimeException(sprintf('Blocklist file "%s" is not readable.', $this->filePath));
             }
 
             // For subsequent reloads, keep using the last known good state.
-            return;
+            return $now;
         }
 
-        if ($this->lastModified !== null && $mtime === $this->lastModified) {
-            return;
+        // Modification times have whole seconds: a write in the same second as
+        // the last load keeps the time, an append still changes the size.
+        $mtime = $stat['mtime'];
+        $size = $stat['size'];
+        if ($this->lastModified !== null && $mtime === $this->lastModified && $size === $this->lastSize) {
+            return $now;
         }
 
         $content = @file_get_contents($this->filePath);
@@ -132,13 +171,12 @@ final class FileIpBlocklistMatcher implements RequestMatcherInterface, ClientIpR
             }
 
             // Keep using last known good state on transient read failures.
-            return;
+            return $now;
         }
 
         $lines = preg_split('/\r?\n/', $content) ?: [];
         $exactIps = [];
         $cidrBlocks = [];
-        $parseNow = $now;
 
         foreach ($lines as $line) {
             $trimmed = trim($line);
@@ -159,24 +197,34 @@ final class FileIpBlocklistMatcher implements RequestMatcherInterface, ClientIpR
                 continue;
             }
 
-            if ($expiresAt !== null && $expiresAt <= $parseNow) {
+            if ($expiresAt !== null && $expiresAt <= $now) {
                 continue;
             }
 
+            $expiresAt ??= PHP_INT_MAX;
             if (str_contains($entry, '/')) {
-                $this->addCidrToList($cidrBlocks, $entry);
+                $compiled = CidrMatcher::compile($entry);
+                if ($compiled !== null) {
+                    $cidrBlocks[] = $compiled + ['expiresAt' => $expiresAt];
+                }
+
                 continue;
             }
 
             if (filter_var($entry, FILTER_VALIDATE_IP) !== false) {
-                $exactIps[CidrMatcher::canonicalizeIp($entry)] = true;
+                // Of several lines for one address, the latest expiry applies.
+                $key = CidrMatcher::canonicalizeIp($entry);
+                $exactIps[$key] = max($exactIps[$key] ?? 0, $expiresAt);
             }
         }
 
         // Only swap state after successful parse.
         $this->lastModified = $mtime;
+        $this->lastSize = $size;
         $this->exactIps = $exactIps;
         $this->cidrBlocks = $cidrBlocks;
+
+        return $now;
     }
 
     /**
@@ -199,16 +247,5 @@ final class FileIpBlocklistMatcher implements RequestMatcherInterface, ClientIpR
         }
 
         return [$entry, $expiresAt];
-    }
-
-    /**
-     * @param list<array{network:string,bits:int}> $target
-     */
-    private function addCidrToList(array &$target, string $cidr): void
-    {
-        $compiled = CidrMatcher::compile($cidr);
-        if ($compiled !== null) {
-            $target[] = $compiled;
-        }
     }
 }

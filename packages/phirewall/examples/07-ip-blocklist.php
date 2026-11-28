@@ -233,7 +233,7 @@ echo "  PatternKind::PATH_PREFIX  - Path prefix match\n";
 echo "  PatternKind::PATH_REGEX   - Path regex match\n";
 echo "  PatternKind::HEADER_EXACT - Exact header value match\n";
 echo "  PatternKind::HEADER_REGEX - Header value regex match\n";
-echo "  PatternKind::REQUEST_REGEX - Full request regex match\n";
+echo "  PatternKind::REQUEST_REGEX - Regex on path, query string and headers\n";
 echo "\n";
 
 echo "PatternEntry properties:\n";

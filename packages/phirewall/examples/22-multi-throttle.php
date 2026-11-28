@@ -3,7 +3,7 @@
 /**
  * Example 22: Multi-Window Throttling
  *
- * This example demonstrates multiThrottle which applies multiple
+ * This example demonstrates throttles->multi(), which applies multiple
  * time windows to a single logical throttle (burst + sustained).
  *
  * Run: php examples/22-multi-throttle.php

@@ -4,7 +4,7 @@ outline: deep
 
 # Storage Backends
 
-Phirewall uses PSR-16 (PHP Standard Recommendation for Simple Caching) compatible backends for storing counters and ban states. The choice of backend determines performance characteristics, persistence, and multi-server support.
+Phirewall stores counters and bans in a PSR-16 cache.
 
 All examples on this page assume `use Flowd\Phirewall\Config;` is imported.
 
@@ -12,7 +12,7 @@ All examples on this page assume `use Flowd\Phirewall\Config;` is imported.
 
 | Backend | Persistence | Multi-Server | Atomic Counters | Latency | Best For |
 |---------|:-----------:|:------------:|:---------------:|:-------:|----------|
-| `InMemoryCache` | None | No | Yes | ~0 | Testing, development |
+| `InMemoryCache` | None | No | n/a (one process) | ~0 | Testing, development |
 | `ApcuCache` | Process lifetime | No | Yes (native) | ~1 us | Single-server production |
 | `RedisCache` | Full | Yes | Yes (Lua script) | ~100 us | Multi-server production |
 | `PdoCache` | Full | Yes | Yes (upsert) | ~1 ms | Existing database, no Redis |
@@ -109,6 +109,8 @@ $cache = new ApcuCache();
 $config = new Config($cache);
 ```
 
+The constructor throws a `RuntimeException` when APCu is not enabled.
+
 ### With Custom Namespace
 
 Every key is stored under a namespace prefix (default `Phirewall:`) so Phirewall's entries do not collide with other code sharing the same APCu segment, and `clear()` deletes only that namespace instead of wiping the whole shared segment:
@@ -122,7 +124,7 @@ $cache = new ApcuCache('myapp:firewall:');
 - Shared memory within a single PHP-FPM pool
 - Atomic counter operations via `apcu_inc()` / `apcu_add()`
 - No network overhead (in-process memory access)
-- Data lost on PHP-FPM restart or `opcache_reset()`
+- Data lost on PHP-FPM restart or `apcu_clear_cache()`
 - Implements both `CacheInterface` and `CounterStoreInterface`
 
 ### Performance Tuning
@@ -346,6 +348,7 @@ CREATE INDEX idx_phirewall_expires ON phirewall_cache (expires_at);
 - Full persistence across application and server restarts
 - Implements both `CacheInterface` and `CounterStoreInterface`
 - No additional dependencies - uses PHP's built-in PDO extension
+- The constructor sets `PDO::ATTR_ERRMODE` to `PDO::ERRMODE_EXCEPTION` on the connection you pass, and throws `InvalidArgumentException` for a driver other than `mysql`, `pgsql` or `sqlite`
 
 ### When to Use
 
@@ -369,6 +372,7 @@ Phirewall works with any PSR-16 compatible cache implementation:
 
 ```php
 // Symfony Cache
+use Flowd\Phirewall\Config;
 use Symfony\Component\Cache\Adapter\RedisAdapter;
 use Symfony\Component\Cache\Psr16Cache;
 
@@ -401,7 +405,7 @@ interface CounterStoreInterface
 }
 ```
 
-This interface enables atomic counter operations and precise TTL (Time To Live) reporting. All four bundled backends implement it: `InMemoryCache`, `ApcuCache`, `RedisCache`, and `PdoCache`.
+This interface enables atomic counter operations and precise TTL reporting. All four bundled backends implement it: `InMemoryCache`, `ApcuCache`, `RedisCache`, and `PdoCache`. Fixed-window throttles, Fail2Ban, Allow2Ban and track counters use it; sliding-window throttles (`sliding()`) use `get()` and `set()` on every backend and are not atomic.
 
 ## Decision Guide
 
@@ -433,10 +437,11 @@ Need multi-server support?
 
 ## Cache Key Structure
 
-Keys follow the format `{prefix}.{type}.{rule}.{hashed_key}`. The final segment is the SHA-256 hex of the discriminator (IP, header value, …), so it is fixed-length and you cannot derive it from the plaintext value:
+Keys follow the format `{prefix}.{type}.{rule}.{hashed_key}`. The final segment is the SHA-256 hex of the discriminator (IP, header value, …), so it is fixed-length and does not show the value. Two keys differ: the ban registry (`{prefix}.ban-registry.{fail2ban|allow2ban}.{rule}`) holds the banned discriminators in plaintext with their expiry, and the trusted-bot DNS cache uses the fixed prefix `phirewall.trusted_bot.` whatever `setKeyPrefix()` is set to; see [Discriminator Normalizer](/advanced/discriminator-normalizer#how-cache-keys-are-generated). The counter and ban keys:
 
 ```
 phirewall.throttle.ip-limit.<sha256 of "192.168.1.100">
+phirewall.throttle.api-sliding.<sha256 of "192.168.1.100">.w.<window start>
 phirewall.fail2ban.fail.login.<sha256 of "192.168.1.100">
 phirewall.fail2ban.ban.login.<sha256 of "192.168.1.100">
 phirewall.allow2ban.hit.high-volume.<sha256 of "192.168.1.100">
@@ -447,7 +452,7 @@ phirewall.track.api-calls.<sha256 of "user-123">
 Use `$config->setKeyPrefix('myapp')` to change the prefix and avoid collisions when sharing a cache instance.
 
 ::: tip Key segments join with `.`
-`CacheKeyGenerator` (and the trusted-bot rDNS cache) join key segments with `.` rather than `:`. PSR-16 reserves `:` for the *cache implementation*, not its callers, so joining with `.` keeps Phirewall's own keys spec-compliant. `RedisCache`'s and `ApcuCache`'s own namespace prefix (default `Phirewall:` for both) is the backend's keyspace, applied *after* the public key, and is unaffected.
+`CacheKeyGenerator` (and the trusted-bot rDNS cache) join key segments with `.` rather than `:`. PSR-16 reserves `:` for the *cache implementation*, not its callers, so joining with `.` keeps Phirewall's own keys spec-compliant. `RedisCache`'s and `ApcuCache`'s own namespace prefix (default `Phirewall:` for both) is the backend's keyspace, prepended to the public key, and is unaffected.
 :::
 
 See [Discriminator Normalizer](/advanced/discriminator-normalizer) for details on how keys are sanitized.
@@ -479,7 +484,7 @@ try {
 Per PSR-16 there is **no upper length limit**: keys longer than the mandated 64-character minimum remain valid. The rules live in a shared `KeyValidationTrait`, so they are identical across every bundled backend.
 
 ::: tip
-Phirewall's own keys never trip this validation: the [key structure](#cache-key-structure) above uses only safe characters, and the [discriminator normalizer](/advanced/discriminator-normalizer) sanitizes the variable part of each key. Validation matters mainly when you reuse a bundled backend as a general-purpose PSR-16 cache in your own code.
+Phirewall's own keys never trip this validation: the [key structure](#cache-key-structure) above uses only safe characters: rule names are sanitized and the discriminator is SHA-256 hashed. Validation matters mainly when you reuse a bundled backend as a general-purpose PSR-16 cache in your own code.
 :::
 
 ## Monitoring
@@ -514,7 +519,7 @@ redis-cli --scan --pattern "Phirewall:*" | wc -l
 ### APCu
 
 ```php
-$iterator = new APCuIterator('/^phirewall\./');
+$iterator = new APCuIterator('/^Phirewall:/'); // ApcuCache namespace
 foreach ($iterator as $item) {
     printf("%s = %s (TTL: %ds)\n",
         $item['key'],

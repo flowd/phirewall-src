@@ -77,6 +77,7 @@ final class MultiThrottleTest extends TestCase
         $config = $this->createConfig();
 
         $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('throttles->multi("api"): windowLimits must not be empty');
 
         $config->throttles->multi('api', [], fn($request): string => '1');
     }
@@ -122,7 +123,7 @@ final class MultiThrottleTest extends TestCase
         $config = $this->createConfig();
 
         $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage('period must be >= 1');
+        $this->expectExceptionMessage('throttles->multi("api"): period must be >= 1, got 0');
 
         $config->throttles->multi(
             'api',
@@ -136,7 +137,7 @@ final class MultiThrottleTest extends TestCase
         $config = $this->createConfig();
 
         $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage('limit must be non-negative');
+        $this->expectExceptionMessage('throttles->multi("api"): limit must be non-negative, got -1 for period 10');
 
         $config->throttles->multi(
             'api',

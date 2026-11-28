@@ -28,12 +28,12 @@ $config = new Config($cache);
 
 // Safelist known bots (Googlebot, Bingbot, etc.) via reverse-DNS verification.
 // TrustedBotMatcher verifies the client IP resolves to the bot's hostname, so a
-// spoofed User-Agent cannot pass. Pass the Config's IP resolver so the client IP
-// is read correctly behind a proxy, and a PSR-16 cache to memoise DNS lookups
-// (cached for 24 hours by default).
+// spoofed User-Agent cannot pass. The client IP comes from the Config's IP
+// resolver (REMOTE_ADDR when none is set). The PSR-16 cache memoises DNS lookups
+// (24 hours by default).
 $config->safelists->addRule(new SafelistRule(
     'trusted-bots',
-    new TrustedBotMatcher(ipResolver: $config->getIpResolver(), cache: $cache),
+    new TrustedBotMatcher(cache: $cache),
 ));
 
 // Also safelist a custom internal bot by adding it to the matcher's list.
@@ -41,7 +41,7 @@ $config->safelists->addRule(new SafelistRule(
     'custom-bots',
     new TrustedBotMatcher([
         ['ua' => 'mycompany-crawler', 'hostname' => '.crawler.mycompany.com'],
-    ], ipResolver: $config->getIpResolver(), cache: $cache),
+    ], cache: $cache),
 ));
 
 // Block everything else for this demo

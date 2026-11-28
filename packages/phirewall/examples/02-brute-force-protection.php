@@ -29,6 +29,7 @@ require __DIR__ . '/../vendor/autoload.php';
 use Flowd\Phirewall\Config;
 use Flowd\Phirewall\Config\DiagnosticsCounters;
 use Flowd\Phirewall\Config\DiagnosticsDispatcher;
+use Flowd\Phirewall\KeyExtractors;
 use Flowd\Phirewall\Middleware;
 use Flowd\Phirewall\Store\InMemoryCache;
 use Nyholm\Psr7\Factory\Psr17Factory;
@@ -76,14 +77,8 @@ $config->throttles->add(
     name: 'login-throttle',
     limit: 10,
     period: 60,
-    key: function (ServerRequestInterface $serverRequest): ?string {
-        // Only apply to login endpoint
-        if ($serverRequest->getUri()->getPath() === '/login') {
-            return $serverRequest->getServerParams()['REMOTE_ADDR'] ?? null;
-        }
-
-        return null; // Skip for other endpoints
-    }
+    // Only the login endpoint counts; a keyless rule counts per client IP.
+    scope: fn(ServerRequestInterface $serverRequest): bool => $serverRequest->getUri()->getPath() === '/login',
 );
 echo "2. Login throttle configured: 10 attempts/min per IP\n";
 
@@ -98,15 +93,11 @@ $config->throttles->add(
     name: 'account-throttle',
     limit: 8,
     period: 60,
-    key: function (ServerRequestInterface $serverRequest): ?string {
-        // Only apply to login endpoint
-        if ($serverRequest->getUri()->getPath() === '/login' && $serverRequest->getMethod() === 'POST') {
-            // Extract username from the request (in real app, parse body)
-            return in_array($serverRequest->getHeaderLine('X-Username'), ['', '0'], true) ? null : $serverRequest->getHeaderLine('X-Username');
-        }
-
-        return null;
-    }
+    // The username comes from a header here; a real app reads it from the body.
+    // A request without the header is not counted by this rule.
+    key: KeyExtractors::header('X-Username'),
+    scope: fn(ServerRequestInterface $serverRequest): bool => $serverRequest->getMethod() === 'POST'
+        && $serverRequest->getUri()->getPath() === '/login',
 );
 echo "3. Account throttle configured: 8 attempts/min per username\n\n";
 

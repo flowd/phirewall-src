@@ -25,10 +25,12 @@ $cache = new InMemoryCache();
 $config = new Config($cache);
 $config->enableRateLimitHeaders();
 
-// Dynamic limit: admins get 100 req/min, regular users get 5 req/min
+// Dynamic limit: admins get 100 req/min, regular users get 5 req/min.
+// `role` is a request attribute set by your authentication middleware, not a
+// header the client could send itself.
 $config->throttles->add(
     'role-based',
-    fn(ServerRequestInterface $serverRequest): int => $serverRequest->getHeaderLine('X-Role') === 'admin' ? 100 : 5,
+    fn(ServerRequestInterface $serverRequest): int => $serverRequest->getAttribute('role') === 'admin' ? 100 : 5,
     60,
 );
 
@@ -45,7 +47,7 @@ for ($i = 1; $i <= 7; ++$i) {
 echo "\n--- Admin user (limit: 100/min) ---\n";
 for ($i = 1; $i <= 7; ++$i) {
     $request = (new ServerRequest('GET', '/api/data', [], null, '1.1', ['REMOTE_ADDR' => '10.0.0.2']))
-        ->withHeader('X-Role', 'admin');
+        ->withAttribute('role', 'admin');
     $result = $firewall->decide($request);
     $status = $result->isBlocked() ? 'BLOCKED' : 'PASS';
     echo sprintf("  Request %d: %s\n", $i, $status);

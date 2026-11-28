@@ -237,7 +237,7 @@ echo "   - Consider using mod_evasive for DDoS protection\n\n";
 echo "4. Maintenance:\n";
 echo "   - The adapter only manages the marked section\n";
 echo "   - Other .htaccess content is preserved\n";
-echo "   - Use listBlockedIps() to audit blocked IPs\n\n";
+echo "   - The managed section lists every blocked IP; isBlocked() checks one\n\n";
 
 echo "5. Integration:\n";
 echo "   - Register InfrastructureBanListener with your PSR-14 dispatcher\n";
