@@ -18,11 +18,17 @@ This package provides two things:
    - **Blocklist preset** - block every request whose anomaly score reaches the threshold.
    - **Fail2Ban preset** - block scoring requests and additionally ban a client key that keeps scoring.
 
+The full documentation is the
+[OWASP Core Rule Set page](https://phirewall.de/features/owasp-crs.html) of the Phirewall
+documentation.
+
 ## Installation
 
 ```bash
 composer require flowd/phirewall-preset-owasp-crs
 ```
+
+Requires `flowd/phirewall` 0.12 or later; `bin/crs-import` also needs `ext-zlib`.
 
 ## Usage
 
@@ -32,9 +38,11 @@ event dispatcher and clock stay in charge):
 
 ```php
 use Flowd\Phirewall\Config;
+use Flowd\Phirewall\Store\InMemoryCache;
 use Flowd\PhirewallPresetOwaspCrs\ParanoiaLevel;
 use Flowd\PhirewallPresetOwaspCrs\Presets;
 
+$config = new Config(new InMemoryCache());
 $config = $config->with(
     Presets::blocklist(ParanoiaLevel::Level1),
 );
@@ -52,11 +60,19 @@ $config = $config->with(
 );
 ```
 
+The fail2ban preset keys on the client IP. A request for which no client IP resolves (no
+`REMOTE_ADDR` in the server parameters and no IP resolver on the `Config`, as in a worker
+that leaves the server parameters empty) is blocked by the preset's blocklist rule
+`Presets::FAIL2BAN_WITHOUT_CLIENT_IP_RULE_NAME` when it reaches the threshold and does not
+count toward a ban; to ban such clients, set an IP resolver on the `Config` (`setIpResolver()`).
+
 Both presets accept an `anomalyThreshold` (default 5, the CRS standard), a `configure`
 closure for [tuning](#excluding-parameters-from-rules-false-positives) and a PSR-3
 `logger` for [match logging](#logging):
 
 ```php
+use Flowd\PhirewallPresetOwaspCrs\Engine\CoreRuleSetMatcher;
+
 $config = $config->with(Presets::blocklist(
     ParanoiaLevel::Level1,
     anomalyThreshold: 5,
@@ -110,200 +126,47 @@ Details:
 - Fail-closed decisions bypass the threshold: a variable truncated at the collection
   cap, a single value longer than the per-value inspection limit (2048 bytes,
   configurable via `CoreRuleSet::setMaxInspectableValueLength()`), or a PCRE subject
-  error on a value blocks immediately, whatever the score.
+  error on a value blocks immediately, whatever the score. See
+  [Per-Variable Value Cap](https://phirewall.de/features/owasp-crs.html#per-variable-value-cap)
+  and [Per-Value Length Cap](https://phirewall.de/features/owasp-crs.html#per-value-length-cap).
 - An *unexpected* engine fault (e.g. a manipulator that throws) follows the firewall's
   fail-open policy: the request is allowed under the default fail-open (with a
   `FirewallError` event) and blocked when fail-open is disabled - the matcher is
   `FailOpenAware`.
 - Scores never accumulate across requests. The fail2ban preset counts a request
-  toward the ban whenever CRS blocks it - when its score reaches the threshold or
+  with a client IP toward the ban whenever CRS blocks it - when its score reaches the threshold or
   the request fails closed.
 
-A request blocked on its anomaly score - or by a rule-level fail-closed outcome (a
-capped variable, an oversized value, or a PCRE subject error) - carries
-`owasp_anomaly_score`, `owasp_anomaly_threshold`, `owasp_rule_ids` (comma-separated)
-and `owasp_rule_id` (first match); it also carries `msg`, `owasp_matched_variable`
-(the matched target, e.g. `REQUEST_HEADERS:User-Agent` - the member name keeps the
-casing the client sent), `owasp_matched_value` (the value the rule fired on, readable
-so the match can be understood; sanitized, length-bounded and `[redacted]` for
-credential targets such as cookie values and `Authorization`-type headers) and
-`owasp_log_data` when the first matching rule provides them, and `owasp_fail_closed`
-on a fail-closed block (there `owasp_matched_variable` names the variable that
-failed closed).
-With `Config::enableDiagnosticsHeaders()` such blocked responses carry
-`X-Phirewall-Owasp-Rule` (up to 10 rule ids, then `,+N`) and
-`X-Phirewall-Owasp-Score` (`score/threshold`). A block from an engine-internal fault
-under a fail-closed policy (`useFailOpen(false)`) instead carries only
-`owasp_anomaly_threshold` and `owasp_fail_closed` - no scoring metadata or diagnostics
-headers, since no rule scored.
+The request attributes a block carries (`owasp_anomaly_score`, `owasp_rule_ids`,
+`owasp_matched_variable`, ...) are listed under
+[Anomaly Scoring](https://phirewall.de/features/owasp-crs.html#anomaly-scoring), the
+`X-Phirewall-Owasp-*` headers of `Config::enableDiagnosticsHeaders()` under
+[OWASP Diagnostics Header](https://phirewall.de/features/owasp-crs.html#owasp-diagnostics-header).
 
 ### Excluding parameters from rules (false positives)
 
-Marketing and tracking parameters (`utm_*`, `fbclid`, ...) regularly carry values
-that look like attack payloads to CRS rules. Instead of disabling whole rules,
-exclude the parameter from inspection - globally, per rule id (CRS
-`SecRuleUpdateTargetById` style) or per rule tag:
+`excludeTarget()`, `excludeTargetById()` and `excludeTargetByTag()` exclude a parameter,
+cookie or header from inspection instead of disabling whole rules; a `when:` condition
+excludes it only while the condition approves its value, `applyRuleExclusions()` reads
+CRS rule-exclusion files, and a manipulator rewrites values before the rules see them.
+All of them are on `CoreRuleSet` and on `CoreRuleSetMatcher`, so the presets' `configure:`
+closure reaches them. See
+[Tuning False Positives](https://phirewall.de/features/owasp-crs.html#tuning-false-positives).
 
-```php
-$coreRuleSet = Presets::coreRuleSet(ParanoiaLevel::Level1)
-    ->excludeTarget('ARGS:/^utm_/')            // all rules ignore utm_* values
-    ->excludeTarget('ARGS_NAMES:/^utm_/')      // ... and the utm_* parameter names
-    ->excludeTargetById(942431, 'ARGS:fbclid') // one rule ignores one parameter
-    ->excludeTargetByTag('attack-sqli', 'ARGS:comment');
-```
-
-Selector forms: bare variable (`ARGS`), exact name (`ARGS:utm_source`) or name
-pattern (`ARGS:/^utm_/`). Header names match case-insensitively, argument and
-cookie names case-sensitively. Excluding a parameter's value usually wants its
-name excluded too (the `ARGS_NAMES` twin), since rules also inspect parameter names.
-
-The same methods exist on `CoreRuleSetMatcher` (queued until the rules load) and are
-reachable through the presets' `configure:` closure. Exclusions are runtime tuning:
-they never enter the compiled-data cache artifact, and they cannot lift the
-collection cap - a request padded past the cap still fails closed.
-
-A tag that no loaded rule carries makes a tag-scoped exclusion a silent no-op -
-the classic case is a CRS 3 tag (`OWASP_CRS/WEB_ATTACK/SQL_INJECTION`) against
-the CRS 4 snapshot, whose tags are `attack-sqli` and friends. With a PSR-3
-logger on the matcher, such a tag logs a `warning` once the rules are loaded;
-this covers `excludeTargetByTag()` and the tag-scoped CRS exclusion syntax alike.
-
-**Limitation:** exclusions do not rewrite the raw `QUERY_STRING`/`REQUEST_URI`
-values, so the few rules inspecting those (`920260`, `920540`, `920460` inspect
-`REQUEST_URI`; `931110` inspects `QUERY_STRING`) still see the full string. If one
-of them false-positives, use `disable($ruleId)`, a manipulator, or a bare-variable
-exclusion naming the variable that rule actually inspects -
-`excludeTargetById(920260, 'REQUEST_URI')` or `excludeTargetById(931110,
-'QUERY_STRING')`. A selector naming a variable the rule does not target is accepted
-but silently does nothing.
-
-#### Conditional exclusions: validate the value first
-
-Every exclude method accepts a `when:` condition - the selected entry is only
-excluded while the condition approves its value. That turns a blanket exclusion
-into a validated one: a parameter is skipped when it provably carries a
-legitimate value and stays fully inspected otherwise:
-
-```php
-$coreRuleSet->excludeTargetByTag(
-    'attack-sqli',
-    'ARGS:token',
-    when: static fn (string $variable, ?string $name, string $value): bool
-        => $jwtValidator->isValid($value),
-);
-```
-
-The condition receives `(string $variable, ?string $name, string $value,
-ServerRequestInterface $request)` - the same argument order as a manipulator -
-and returns `true` to exclude; a closure declaring fewer parameters ignores the
-rest. The request enables context-dependent validation (per-host issuers,
-path-scoped rules, comparing against another header). Implement
-`TargetExclusionConditionInterface` for a reusable validator. Validate
-strictly - verify the signature, parse the full format: everything the
-condition approves is invisible to the rules in scope, and a shape-only check
-("looks like a JWT") invites attackers to wrap payloads in that shape.
-Exceptions thrown by a condition propagate like manipulator exceptions and
-follow the failure policy (`useFailOpen()`).
-
-### CRS rule-exclusion syntax
-
-`applyRuleExclusions()` and `applyRuleExclusionsFromFile()` - on `CoreRuleSet`
-and `CoreRuleSetMatcher` (queued until the rules load, validated eagerly) and
-thus reachable through the presets' `configure:` closure - accept the CRS
-rule-exclusion syntax, so existing ModSecurity tuning files can be reused:
-
-```php
-$matcher->applyRuleExclusions(<<<'CONF'
-    # Configure-time directives: apply once, to the rules already loaded
-    SecRuleRemoveById 942440 "942430-942432"
-    SecRuleRemoveByTag "attack-generic"
-    SecRuleUpdateTargetById 942100 "!ARGS:search"
-    SecRuleUpdateTargetByTag attack-sqli "!ARGS:/^utm_/"
-
-    # Runtime exclusion rule: evaluated before the scoring rules on every
-    # request; its ctl: exclusions apply only to requests it matches.
-    SecRule REQUEST_URI "@beginsWith /api/webhooks/" \
-        "id:10001,phase:1,pass,nolog,\
-        ctl:ruleRemoveTargetByTag=attack-sqli;ARGS:payload"
-    CONF);
-```
-
-Supported forms: `SecRuleRemoveById` (ids and `from-to` ranges),
-`SecRuleRemoveByTag` (exact tag, not a regex), `SecRuleUpdateTargetById` /
-`SecRuleUpdateTargetByTag` (negated `!TARGET` removals only), and runtime
-`SecRule` exclusions with `ctl:ruleRemoveById`, `ctl:ruleRemoveByTag`,
-`ctl:ruleRemoveTargetById` or `ctl:ruleRemoveTargetByTag`. Anything the engine
-cannot evaluate faithfully fails eagerly with an `InvalidArgumentException`
-instead of arming a weaker or dead exclusion: chained rules, unsupported
-condition operators or variables, target additions and malformed directives
-all throw. Unknown directives (`SecMarker`, ...) and other `ctl:` options
-(`ctl:ruleEngine`, ...) are skipped. Like every exclusion this is runtime
-tuning and never enters the compiled-data cache.
-
-A runtime exclusion's condition can only pattern-match (`@rx` and friends), so
-it can check that a value *looks like* a JWT but not that it *is* one - an
-attacker can wrap a payload in the approved shape. When the value can be
-validated in PHP, prefer a conditional exclusion (`when:`) that verifies the
-signature; see above.
-
-### Manipulators (advanced, weakens detection)
-
-A manipulator transforms collected values before rules match against them - the
-escape hatch for cases where excluding a whole parameter is too broad. Returning
-an empty string removes the value from inspection:
-
-```php
-use Flowd\PhirewallPresetOwaspCrs\Engine\Variable\RequestValueManipulatorInterface;
-
-$coreRuleSet->addManipulator(
-    static fn (string $variable, ?string $name, string $value): string
-        => $name === 'fbclid' ? '' : $value,
-);
-$coreRuleSet->addManipulatorById(942431, $manipulator); // scoped to one rule
-```
-
-Closure manipulators receive the request as an optional fourth argument
-`(string $variable, ?string $name, string $value, ServerRequestInterface $request)` -
-the same order as a `when:` exclusion condition; declare it when the
-transformation depends on request context. The three-parameter
-`RequestValueManipulatorInterface` is unchanged.
-
-> **Warning:** whatever a manipulator removes or rewrites is invisible to every
-> rule it applies to - including real attack payloads hidden inside the removed
-> content. Prefer target exclusions; keep manipulators as narrow as possible.
-> Exceptions thrown by a manipulator propagate to the caller.
-
-Manipulators run after exclusions and before the transformations of a rule. Global manipulators are applied once per
-variable per request and shared across all rules; per-rule manipulators
-specialize from that shared result. Conditions of exclusions are shared in the
-same way: a global one is asked once per request for an entry, one by tag once
-for all rules the same tag exclusions apply to. Conditions and manipulators
-must depend on their arguments only; how often one is called is not defined.
+Rules also inspect parameter names, so excluding a parameter's value usually wants its
+`ARGS_NAMES` twin excluded too. Exclusions do not rewrite the raw `REQUEST_URI` and
+`QUERY_STRING`: `920260`, `920540` and `920460` inspect `REQUEST_URI` and `931110`
+inspects `QUERY_STRING`, so they still see the full string; the remedies are under
+[Target Exclusions](https://phirewall.de/features/owasp-crs.html#target-exclusions).
 
 ### Logging
 
-Pass a PSR-3 logger to either preset (or to `CoreRuleSetMatcher`) to log every
-rule match at `info` level - **including matches on requests that stay below the
-threshold and pass**. Those sub-threshold entries are the tuning signal: watch
-them to find false-positive patterns (a `utm_content` value hitting `942431`,
-say) before scores ever accumulate to a block, then add a target exclusion.
-Blocked requests additionally log a `warning` with the total score, threshold
-and all matched rule ids.
-
-The per-match log context carries `rule_id`, `severity`, `anomaly_score`,
-`paranoia_level`, `matched_variable` (e.g. `ARGS:utm_content`), `matched_value`
-(the value the rule fired on; `[redacted]` for credential targets), `msg`,
-`fail_closed`, `method`, `path` and `log_data` - the rule's CRS `logdata:`
-template expanded with the matched data (`%{TX.0}`, `%{MATCHED_VAR_NAME}`,
-`%{MATCHED_VAR}`); the warning context carries `total_score`,
-`anomaly_threshold`, `rule_ids`, `fail_closed`, `method` and `path`.
-Attacker-controlled context values (`matched_variable`, `matched_value`, `path`,
-`log_data`) are sanitized (control characters stripped) and length-bounded before
-they reach the log line. When the matched target is a credential - a cookie or an
-`Authorization`, `Cookie`, `Proxy-Authorization`, `X-Api-Key` or `X-Auth-Token`
-header - its value (and captures) is replaced with `[redacted]` in `matched_value`,
-`log_data` and the `owasp_log_data`/`owasp_matched_value` metadata; the target name
-is kept for tuning.
+A PSR-3 logger on either preset (or on `CoreRuleSetMatcher`) logs every rule match at
+`info` level, including matches on requests that stay below the threshold and pass, and
+a `warning` for each blocked request. The context keys and the redaction of credentials
+are listed under [Match Logging](https://phirewall.de/features/owasp-crs.html#match-logging).
+The attacker-controlled context values (`matched_variable`, `matched_value`, `path`,
+`log_data`) have control characters replaced with spaces and are length-bounded.
 
 ### Using the SecRule engine directly
 
@@ -322,33 +185,19 @@ $coreRuleSet = SecRuleLoader::fromString(
 $config->blocklists->addRule(new BlocklistRule('owasp', new CoreRuleSetMatcher($coreRuleSet)));
 ```
 
-The engine implements a pragmatic subset of ModSecurity; see the table below. How it
-reads a custom rule file:
+The supported variables, operators, transformations and actions are listed under
+[Supported SecRule Syntax](https://phirewall.de/features/owasp-crs.html#supported-secrule-syntax).
+How the engine reads a custom rule file beyond that:
 
-- **Disruptive action.** Only the parsed action list decides whether a rule blocks
-  (case-insensitive; the last disruptive action wins). `deny`, `block`, `drop`,
-  `redirect` and `proxy` make it a scoring rule that contributes its `severity` to
-  the anomaly total (there is no redirect or proxy - those intercept as a block).
-  `pass`, `allow` and no disruptive action (SecDefaultAction) leave it non-blocking,
-  and non-blocking rules are not evaluated: `setvar` scoring is not interpreted and
-  `allow` does not whitelist. Words in `msg`/`tag`/`logdata` values never count. A
-  rule whose action list is unbalanced by a stray quote around a disruptive action
-  (`msg:'it's bad',deny`) is skipped rather than guessed.
-- **Operators.** `@rx`, `@contains`, `@streq`, `@beginsWith`, `@endsWith`, `@pm`,
-  `@pmFromFile`, each optionally negated with `!` (`"!@rx ^(?:GET|POST)$"` matches a
-  value the pattern does not match; no values means no match). Without an operator the
-  whole argument is an `@rx` pattern (`"evil payload"` is `"@rx evil payload"`,
-  `"!^GET$"` is `"!@rx ^GET$"`). A rule with any other
-  operator (`@ipMatch`, `@detectSQLi`, ...) is skipped instead of loading as a rule that
-  never matches.
-- **No chains.** Rules are evaluated independently, so a chain (`...,chain"` followed
-  by its chained `SecRule`s) is skipped as a whole; evaluating the first rule alone
-  would block without the chained conditions.
-- **Skipped rules.** `SecRuleLoader::fromStringWithReport()` returns `parsed`,
-  `skipped` and `skippedByReason` (`unparseable` - including other directives such
-  as `SecAction` -, `unsupportedOperator`, `unsupportedTransformation` and `chained`,
-  counted once per chain);
-  check it when loading your own rules.
+- Only the parsed action list decides whether a rule blocks (case-insensitive; the last
+  disruptive action wins). Words in `msg`/`tag`/`logdata` values never count, and a rule
+  whose action list is unbalanced by a stray quote around a disruptive action
+  (`msg:'it's bad',deny`) is skipped rather than guessed. `setvar` scoring is not
+  interpreted and `allow` does not whitelist.
+- A rule with any operator the engine does not have, a chain, or a directive other than
+  `SecRule` (such as `SecAction`, counted as `unparseable`) is skipped; check
+  `SecRuleLoader::fromStringWithReport()` when loading your own rules
+  ([With Parse Report](https://phirewall.de/features/owasp-crs.html#with-parse-report)).
 
 ### Paranoia levels
 
@@ -365,13 +214,12 @@ positives you find, then raise the level.
 
 ### Skipping the per-request parse
 
-Parsing the CRS rule files and reading the phrase files of the `@pmFromFile`
-rules costs about ten milliseconds at paranoia level 1 and, under PHP-FPM,
-would run on every request. Both presets therefore load lazily: the parse
-happens on the first evaluated request. To also skip that first parse per
-process, give your `Config` a compiled-data cache (phirewall 0.9 or newer). The
-rules are then served from an OPcache-backed artifact, which leaves between one
-and two milliseconds per request for loading and evaluating them:
+Parsing the CRS rule files and reading their phrase files costs about ten milliseconds at
+paranoia level 1. Both presets
+load lazily, on the first evaluated request; with a compiled-data cache on the `Config`
+the parsed rules come from an OPcache-backed artifact instead, and loading and evaluating
+them takes between one and two milliseconds per request
+([Performance](https://phirewall.de/advanced/performance.html#owasp-crs-cost)):
 
 ```php
 use Flowd\Phirewall\Support\CompiledDataCache;
@@ -380,31 +228,11 @@ $config->setCompiledDataCache(new CompiledDataCache('/path/to/var/cache/phirewal
 $config = $config->with(Presets::blocklist(ParanoiaLevel::Level1));
 ```
 
-For manual wiring use the lazy factory; rule toggles before the first request
-are queued and applied once the rules are loaded:
-
-```php
-$matcher = CoreRuleSetMatcher::fromRuleFiles(ParanoiaLevel::Level1);
-$matcher->disable(941110);
-
-$config->blocklists->addRule(new BlocklistRule('owasp', $matcher));
-```
-
-A matcher constructed with an already parsed `CoreRuleSet` keeps the eager
-behaviour and ignores the cache.
-
-The artifact holds the parsed rules and, ready to use, the phrases of the
-`@pm` rules and of the `@pmFromFile` rules whose file is a `*.data` file of
-the rules directory, each list with a prefilter: one expression that tells in
-a single pass whether a value contains any phrase of the list. Only a value
-the prefilter does not rule out is searched phrase by phrase, so it never
-changes what a rule finds. The artifact is rebuilt, and takes the place of
-the previous one, when a rule file or one of those phrase files changes, is
-added or is removed. A change is recognised by the modification time and
-size of a file: one replaced by a file of the same size and time is not
-noticed, so clear the cache directory on deployment if yours can produce that.
-Phrase files with another name are read whenever the rules are loaded; name
-your own `*.data`.
+The artifact is rebuilt when a rule file or a `*.data` phrase file of the rules
+directory changes, recognised by modification time and size: a file replaced by
+one of the same size and time is not noticed, so clear the cache directory on
+deployment if yours can produce that. What the artifact holds and how manual wiring
+uses it: [Caching](https://phirewall.de/features/owasp-crs.html#caching).
 
 ## What is included (and what is not)
 
@@ -422,23 +250,24 @@ process therefore ships only the CRS rules that the engine can evaluate faithful
 
 Further engine differences to be aware of:
 
-- **Bodies are inspected only as parsed arguments.** Query and form parameters are
-  examined as `ARGS`; the engine does not parse raw JSON/XML bodies or inspect
-  uploaded files (no `REQUEST_BODY`/`XML`/`FILES` collection), so a payload that
-  appears only there is not seen.
+- **Two readings of the request.** A variable holds the values of the PSR-7 request
+  and what its server parameters (`getServerParams()`) hold beyond them: a header the
+  PSR-7 library dropped, the address before a rewrite, a parameter PHP overwrote.
+  `inspectServerParameters(false)` on the matcher (in the `configure:` closure) or
+  `Config::inspectServerParameters(false)` inspects the PSR-7 request alone. See
+  [What the Variables Hold](https://phirewall.de/features/owasp-crs.html#what-the-variables-hold).
+- **Bodies are inspected only as arguments.** Query and form parameters are
+  examined as `ARGS`: those of `getParsedBody()`, and those the body of a form
+  (`application/x-www-form-urlencoded`, or a body without a content type, which
+  some frameworks parse as a form; `inspectBodiesWithoutContentType(false)` leaves
+  that out) holds besides. The engine does not parse
+  raw JSON/XML bodies or inspect uploaded files (no `REQUEST_BODY`/`XML`/`FILES`
+  collection), so a payload that appears only there is not seen.
 - **Transformations.** The operator of a rule reads each collected value after the
-  rule's transformations (`t:urlDecodeUni`, `t:htmlEntityDecode`, `t:lowercase`, ...),
-  applied in the order the rule lists them; `t:none` drops the ones before it, and a
-  `multiMatch` rule also reads the value as collected and after each single
-  transformation. Implemented are `base64Decode`, `base64DecodeExt`, `base64Encode`, `cmdLine`, `compressWhitespace`, `cssDecode`, `escapeSeqDecode`, `hexDecode`, `hexEncode`, `htmlEntityDecode`, `jsDecode`, `length`, `lowercase`, `md5`, `normalizePath`, `normalizePathWin`, `removeComments`, `removeCommentsChar`, `removeNulls`, `removeWhitespace`, `replaceComments`, `replaceNulls`, `sha1`, `sqlHexDecode`, `trim`, `trimLeft`, `trimRight`, `uppercase`, `urlDecode`, `urlDecodeUni`, `urlEncode`, `utf8toUnicode`.
-  They behave as in Coraza, without a Unicode mapping: `%uHHHH` and `\uHHHH` become
-  the low byte of the number, a full-width character its ASCII character. Path and
-  query string are collected as the request has them, percent-encoded; parameters
-  and cookies as PHP has decoded them, so a rule with `t:urlDecodeUni` decodes a
-  parameter a second time, as it does in ModSecurity. The transformations work on
-  bytes and the operators read UTF-8: in a transformed value that is not UTF-8,
-  each byte that is not part of a character counts as the character with the number
-  of that byte (`%FC` is `ü`).
+  rule's transformations, in the order the rule lists them. They behave as in Coraza,
+  without a Unicode mapping. Parameters and cookies are collected as PHP has decoded
+  them, so a rule with `t:urlDecodeUni` decodes a parameter a second time, as it does in
+  ModSecurity. See [Transformations](https://phirewall.de/features/owasp-crs.html#transformations).
 - **String operators fold case.** `@streq`, `@contains`, `@beginsWith` and `@endsWith`
   compare without regard to case, whether or not the rule lists `t:lowercase`; a rule
   that wanted case-sensitive matching is matched case-insensitively instead (a safe
@@ -489,7 +318,7 @@ Releases of this package are tagged manually after review.
 
 ```bash
 composer install
-composer test     # rector (dry-run), php-cs-fixer (dry-run), phpunit, phpstan
+composer test     # phpunit
 ```
 
 PHPUnit test suites: `Unit` (preset logic), `Engine` (the SecRule engine),
@@ -535,7 +364,7 @@ may now match, and vice versa). Rule updates are always recorded in
 the bundled upstream release tag.
 
 Supported PHP versions: `>=8.2`, tested on 8.2, 8.3, 8.4, 8.5 and 8.6. Security fixes
-are provided for the latest minor release only (see `SECURITY.md`).
+are provided for the latest minor release and the 0.11 line (see `SECURITY.md`).
 
 ## License
 

@@ -11,21 +11,18 @@ Real deployments rarely have a single source of firewall rules. A vendor ships a
 ```php
 use Flowd\Phirewall\Config;
 
-// Each layer is owned and versioned independently, usually as a PortableConfig.
-// Apply them onto your cache with Config::with(); later layers win.
-// The cache lives only on Config; the portable layers never carry one.
+// The cache lives only on Config; portable layers never carry one.
 $effective = (new Config($cache))->with(
     $vendorPortable,        // shared product defaults
     $environmentPortable,   // staging vs. production
     $tenantPortable,        // per-customer policy
 );
 
-// A Config is itself a ConfigLayer, so configs apply directly through the same call
-// (same precedence; later layers win):
+// A Config is itself a ConfigLayer:
 $effective = $base->with($vendorConfig, $environmentConfig, $tenantConfig);
 ```
 
-`with()` is the one instance method for composition: it takes variadic `ConfigLayer`s and returns a fresh `Config`; the base and every overlay are left untouched.
+`with()` returns a new `Config` also when called without layers.
 
 ## Merge semantics
 
@@ -34,10 +31,10 @@ Overlays are applied left to right, so **later sources win**.
 | Aspect | Rule |
 |--------|------|
 | **Rules** (safelists, blocklists, throttles, fail2ban, allow2ban, tracks) | Merged **by name** within each section. A later same-named rule **replaces** the earlier one in place (base ordering preserved); genuinely new names are appended. A union, never duplicates. |
-| **Pattern backends** | Merged by name with the same later-wins rule. |
-| **`enabled`** | **Last layer wins (fail-safe)**: the composed value is the `enabled` state of the highest-priority (last) layer. An explicit `enable()` / `disable()` / `setEnabled()` on the winning layer always takes effect, so an ambiguous composition is never left silently disabled. |
-| **Other scalar / object options** (`keyPrefix`, `failOpen`, the response-header toggles, the IP resolver, the discriminator normalizer, the response factories) | **Last explicit value wins**: the value comes from the last layer whose value differs from the field default. A layer that left an option at its default never clobbers an explicit choice from an earlier layer. |
-| **Infrastructure** (PSR-16 cache, PSR-14 event dispatcher, clock) | Inherited from the **base** layer; overlays do not override it. |
+| **Pattern backends** | Merged by name with the same later-wins rule. A pattern blocklist from an earlier layer matches against the backend that wins by name. Backends are shared by reference: appending to an `InMemoryPatternBackend` of an input layer after composition also changes the composed `Config`. |
+| **`enabled`** | **Last layer wins (fail-safe)**: the composed value is the `enabled` state of the highest-priority (last) layer. An explicit `enable()` / `disable()` / `setEnabled()` on the winning layer always takes effect, so an ambiguous composition is never left silently disabled. A `PortableConfig` has no `enabled` option and keeps the state of the `Config` it is applied to. |
+| **Other scalar / object options** (`keyPrefix`, `failOpen`, `inspectServerParameters`, `enableBlockOnSignalBan()`, the response-header toggles, the IP resolver, the discriminator normalizer, the response factories) | **Last explicit value wins**: the value comes from the last layer whose value differs from the field default. A layer that left an option at its default never clobbers an explicit choice from an earlier layer. |
+| **Infrastructure** (PSR-16 cache, PSR-14 event dispatcher, clock, compiled-data cache) | Inherited from the **base** layer; overlays do not override it. |
 
 ### Why "last explicit value wins"?
 
@@ -64,7 +61,7 @@ use Flowd\Phirewall\Http\Firewall;
 $effective = $vendorBaseline->with($environmentOverlay, $tenantOverlay, $deploymentTweak);
 
 // Rules unioned by name, base ordering preserved:
-$effective->blocklists->rules();   // ['scanners' (tenant wins), 'bad-net', 'secrets-probe', ...]
+$effective->blocklists->rules();   // ['scanners' (tenant wins), 'bad-net', 'threats', 'repo-probe', 'maintenance']
 $effective->allow2ban->rules();    // ['volume-cap'] contributed by the tenant overlay
 
 // Last-explicit-wins options:

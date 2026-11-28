@@ -58,6 +58,8 @@ $config = $config->with(
 );
 ```
 
+The Fail2Ban preset keys on the client IP. A request for which no client IP resolves (no `REMOTE_ADDR` in the server parameters and no IP resolver on the `Config`, as in a worker that leaves the server parameters empty) is blocked by the preset's blocklist rule `preset.owasp-crs.fail2ban-without-client-ip` when it reaches the threshold and does not count toward a ban; to ban such clients, set an IP resolver on the `Config` ([Client IP Behind Proxies](/getting-started#client-ip-behind-proxies)).
+
 See the [package README](https://github.com/flowd/phirewall-preset-owasp-crs) for the
 preset API, paranoia-level guidance, and how the bundled rules are imported and kept
 up to date.
@@ -83,8 +85,8 @@ Three decisions bypass the threshold and block immediately (fail closed): a vari
 truncated at the collection cap, a single value longer than the per-value inspection
 limit (default 2048 bytes, see [Per-Value Length Cap](#per-value-length-cap)), and a
 value that triggers a PCRE engine error.
-Scores never accumulate across requests; the Fail2Ban preset counts a request toward
-the ban whenever CRS blocks it - when its score reaches the threshold or the request
+Scores never accumulate across requests; the Fail2Ban preset counts a request with a
+client IP toward the ban whenever CRS blocks it - when its score reaches the threshold or the request
 fails closed.
 
 A request blocked on its anomaly score - or by a rule-level fail-closed outcome (a
@@ -376,6 +378,7 @@ $report = SecRuleLoader::fromStringWithReport($rulesText);
 $rules = $report['rules'];    // CoreRuleSet
 $parsed = $report['parsed'];  // int - Successfully parsed rules
 $skipped = $report['skipped']; // int - Lines that were skipped
+$byReason = $report['skippedByReason']; // array<string, int> - unparseable, unsupportedOperator, unsupportedTransformation, chained
 ```
 
 ## SecRuleLoader API
@@ -453,6 +456,109 @@ inspects only that header, and negated selectors such as `!REQUEST_HEADERS:Cooki
 variable. Selectors of unsupported variables (`XML:/*`, `REQUEST_BODY`) collect
 nothing; the rule evaluates against its supported targets only.
 
+### What the Variables Hold
+
+A variable holds the values of the PSR-7 request and, after them, what the server
+parameters of the request (`getServerParams()`, under PHP-FPM a copy of `$_SERVER`) hold
+beyond it. A PSR-7 library may refuse, drop or rewrite what the client sent, while code
+of your application that reads `$_SERVER` still gets it; the rules inspect both.
+
+| Variable | From the PSR-7 request | Added from the server parameters |
+|----------|------------------------|----------------------------------|
+| `REQUEST_HEADERS`, `REQUEST_HEADERS_NAMES` | `getHeaders()` | `HTTP_*`, `CONTENT_TYPE`, `CONTENT_LENGTH`: a header the request does not hold, or holds with another value |
+| `REQUEST_METHOD` | `getMethod()` | `REQUEST_METHOD` when it is another |
+| `REQUEST_URI`, `REQUEST_FILENAME` | `getUri()` | `REQUEST_URI` when it names another address, such as the one before a rewrite |
+| `QUERY_STRING` | `getUri()->getQuery()` | `QUERY_STRING` and the query string of `REQUEST_URI` when they are others |
+| `ARGS`, `ARGS_NAMES` | `getQueryParams()`, `getParsedBody()` | Parameters of the query strings that `getQueryParams()` does not show, and of a form body (or a body without a content type) that `getParsedBody()` does not show |
+| `REQUEST_COOKIES`, `REQUEST_COOKIES_NAMES` | `getCookieParams()` | Cookies of the `Cookie` headers that `getCookieParams()` does not show |
+
+What `getQueryParams()` and `getCookieParams()` do not show is what PHP loses when it
+parses: of `?comment=<script>...&comment=hello` PHP keeps the last `comment`, of two
+cookies of one name the first, a name such as `my.field` or `a[` becomes `my_field`
+and `a_`, and a value without a name (`?=value`) is dropped. The other value and the
+name as it was written are inspected too. So are all parameters and cookies of a request
+whose `getQueryParams()` or `getCookieParams()` were never filled in.
+
+What stays as it was:
+
+- **A request on which both sides agree is inspected as before.** Only values the
+  PSR-7 request does not hold are added. An address that differs only in its
+  percent-encoding is the same address: a browser sends `/photo[1].jpg`, the library
+  makes it `/photo%5B1%5D.jpg`, and nothing is added.
+- **Exclusions keep working.** A hidden value carries the name the request shows for its
+  parameter, so `excludeTarget('ARGS:comment')` covers every `comment` of the query
+  string.
+- **Only the body of a form is read** (`application/x-www-form-urlencoded`, or a body that
+  names no content type at all, which symfony/http-foundation 7 below PHP 8.4 and yii2
+  parse as a form), to compare it with `getParsedBody()` as the query string is compared
+  with `getQueryParams()`: the
+  first of two fields of one name, a name PHP rewrites, and every field when the body was
+  never parsed. PHP parses the form of a `POST` only, so with most libraries the fields of
+  a `PUT` or `PATCH` form reach the rules only this way. The body is left at the
+  position it was at. A body of another type (JSON, XML, `multipart/form-data`) is not
+  read, nor a stream that is not seekable or one of slim/psr7 (it would hand the body to
+  the application twice); their parameters come from `getParsedBody()` alone. A form
+  body in such a stream that is longer than `post_max_size` by its size fails closed
+  unread.
+- **A runtime that leaves the server parameters empty** (some long-running workers) gives
+  the rules the PSR-7 request; its query string, `Cookie` header and form body are still
+  compared with its parsed parameters.
+
+What can match now and did not before:
+
+- **More parameters than `max_input_vars` fail closed.** PHP reads that many from a query
+  string, a `Cookie` header or a form body and drops the rest. A rule on `ARGS`,
+  `ARGS_NAMES`, `REQUEST_COOKIES` or `REQUEST_COOKIES_NAMES` blocks such a request, as it
+  does for a variable beyond the [per-variable value cap](#per-variable-value-cap). So does
+  a form body of more than `post_max_size` bytes, which PHP does not parse either, and
+  one whose `Content-Length` in any reading declares more, whatever its stream holds: PHP
+  refuses a body by that length; `post_max_size = 0` is no limit here as well. A request that shows more parameters than
+  `max_input_vars`, in a runtime that parses them itself, is read in full, but `ARGS` holds
+  a name and a value per parameter and then exceeds the default per-variable value cap
+  (twice `max_input_vars`), so it still fails closed unless you raise the cap. A
+  long-running worker that accepts larger forms than its PHP configuration says needs that
+  configuration raised.
+- **A body without a content type is inspected as a form.** A file sent that way
+  (`curl -T`) becomes the names and values of fields: text with line breaks matches a rule
+  on `ARGS_NAMES` at paranoia level 1, and binary data or more than the
+  [inspectable length](#per-value-length-cap) without an `&` fails closed. Such an upload
+  passes when the client names its content type (`application/octet-stream`), or with
+  `inspectBodiesWithoutContentType(false)` (below).
+- **What a middleware changed before the firewall is inspected as the client sent it.** A
+  middleware that decodes or cleans query parameters, or a proxy filter that replaces
+  `Host` with `X-Forwarded-Host`, leaves the original in the server parameters. Run the
+  firewall before such middleware, exclude the target, or inspect the PSR-7 request alone.
+- **A server parameter cannot tell `X-Token` from `X_Token`.** Its value is inspected under
+  every header of the request that reads so.
+
+A variable of the process environment that is named like a header (`HTTP_PROXY` in a
+container) is in `$_SERVER` under PHP-FPM; it is not taken for a header.
+
+To inspect the PSR-7 request alone:
+
+```php
+use Flowd\PhirewallPresetOwaspCrs\Engine\CoreRuleSetMatcher;
+
+$config = $config->with(Presets::blocklist(
+    ParanoiaLevel::Level1,
+    configure: static fn (CoreRuleSetMatcher $matcher) => $matcher->inspectServerParameters(false),
+));
+```
+
+`$config->inspectServerParameters(false)` does the same for [every rule of the firewall](/features/safelists-blocklists#two-readings), these included.
+
+To read a body as a form only when its content type says so, and not a body that names
+none:
+
+```php
+$config = $config->with(Presets::blocklist(
+    ParanoiaLevel::Level1,
+    configure: static fn (CoreRuleSetMatcher $matcher) => $matcher->inspectBodiesWithoutContentType(false),
+));
+```
+
+The same view is available to your own rules as `Flowd\Phirewall\Http\RequestView::of($request)`.
+
 ### Operators
 
 | Operator | Syntax | Description |
@@ -465,6 +571,12 @@ nothing; the rule evaluates against its supported targets only.
 | `@endsWith` | `@endsWith text` | Case-insensitive suffix match |
 | `@pm` | `@pm word1 word2` | Phrase match (case-insensitive substring match against any of the listed phrases) |
 | `@pmFromFile` | `@pmFromFile file.txt` | Phrase match from a file (one phrase per line) |
+
+Each operator can be negated with `!` (`"!@rx ^(?:GET|POST)$"` matches a value the
+pattern does not match). An argument without an operator is an `@rx` pattern (`"evil"` is
+`"@rx evil"`). `SecRuleLoader` skips a rule with any other operator (`@ipMatch`,
+`@detectSQLi`, ...) and counts it as `unsupportedOperator` in the
+[parse report](#with-parse-report).
 
 Operator names themselves are matched case-insensitively (`@beginswith` parses
 just as well); this page uses the canonical ModSecurity casing.
@@ -529,7 +641,7 @@ and exclusion text with such a condition is rejected.
 | `id:N` | Rule ID (required, must be unique) |
 | `phase:N` | Processing phase (currently informational) |
 | `deny` | Make the rule score/block (required for the rule to participate) |
-| `block` | Alias for `deny` |
+| `block`, `drop`, `redirect`, `proxy` | Same as `deny` (the engine has no redirect or proxy). `pass`, `allow` or no disruptive action leave a rule non-blocking, and such rules are not evaluated |
 | `msg:'text'` | Human-readable description for logging and metadata |
 | `severity:'LEVEL'` | Anomaly score contribution: CRITICAL 5, ERROR 4, WARNING 3, NOTICE 2 (missing/unknown scores as CRITICAL) |
 | `logdata:'template'` | Log template expanded on a match (`%{TX.0}`, `%{MATCHED_VAR_NAME}`, `%{MATCHED_VAR}`) |
@@ -538,9 +650,8 @@ and exclusion text with such a condition is rejected.
 | `multiMatch` | The operator also reads the value as collected and after each single transformation, not only after the last |
 | `ctl:ruleRemove*` | Honored only in exclusion text applied via [`applyRuleExclusions()`](#crs-rule-exclusion-syntax); ignored in normal rule loading |
 
-Unlisted actions (`setvar:`, `chain`, ...) are ignored during normal rule
-loading; a rule whose evaluation would depend on them (e.g. a chained rule) is
-dropped at import of the bundled snapshot.
+Other actions (`setvar:`, ...) are ignored. A chain (`chain`) is skipped as a whole,
+by `SecRuleLoader` (counted once as `chained`) and by the import of the bundled snapshot.
 
 ### Line Continuation
 
@@ -645,11 +756,11 @@ X-Phirewall-Owasp-Score: 6/5
 `X-Phirewall-Owasp-Score` is `score/threshold`.
 
 ::: info
-`X-Phirewall` and `X-Phirewall-Matched` require `enableResponseHeaders()`. The `X-Phirewall-Owasp-Rule` header is controlled independently by `enableDiagnosticsHeaders()` (`enableOwaspDiagnosticsHeader()` is a deprecated alias): the CRS matcher declares it via the generic `diagnostic_headers` metadata key on its `MatchResult`, so it also appears when the matcher is used as a Fail2Ban filter.
+`X-Phirewall` and `X-Phirewall-Matched` require `enableResponseHeaders()`. The `X-Phirewall-Owasp-*` headers are controlled independently by `enableDiagnosticsHeaders()` (`enableOwaspDiagnosticsHeader()` is a deprecated alias): the CRS matcher declares them via the generic `diagnostic_headers` metadata key on its `MatchResult`, so they also appear when the matcher is used as a Fail2Ban filter.
 :::
 
 ::: info
-`X-Phirewall-Matched` carries the name of the blocklist rule that matched. In the manual examples above that name is `owasp`; if you register the OWASP CRS through the preset engine, the rule is named `preset.owasp-crs.blocklist`, so that is the value you will see.
+`X-Phirewall-Matched` carries the name of the blocklist rule that matched. In the manual examples above that name is `owasp`; if you register the OWASP CRS through the preset engine, the rule is named `preset.owasp-crs.blocklist`, so that is the value you will see (`preset.owasp-crs.fail2ban-without-client-ip` for a request without client IP under the Fail2Ban preset).
 :::
 
 ::: warning
@@ -829,6 +940,8 @@ Each CRS variable maps to a `VariableCollectorInterface` implementation:
 
 Each entry carries the member name it belongs to (parameter, cookie or header name)
 so selectors and exclusions can address it; unnamed variables use `name: null`.
+The collectors read the request through its `RequestView`, see
+[What the Variables Hold](#what-the-variables-hold).
 
 The set of supported variables is fixed: `VariableCollectorFactory` resolves these names and nothing else. A rule targeting any other variable collects no values, so that target never matches.
 
@@ -838,7 +951,7 @@ Each CRS operator maps to an `OperatorEvaluatorInterface` implementation:
 
 | Operator | Evaluator Class | Behavior |
 |----------|----------------|----------|
-| `@rx` | `RegexEvaluator` | PCRE match with auto-delimiters and Unicode mode; a subject-induced PCRE engine error fails closed. Oversized values are bounded upstream by the [per-value length cap](#per-value-length-cap), so the evaluator no longer truncates. |
+| `@rx` | `RegexEvaluator` | PCRE match with auto-delimiters and Unicode mode; a subject-induced PCRE engine error fails closed. Oversized values are bounded upstream by the [per-value length cap](#per-value-length-cap). |
 | `@contains` | `ContainsEvaluator` | Case-insensitive substring search |
 | `@streq` | `StringEqualEvaluator` | Case-insensitive exact match |
 | `@beginsWith` / `@startsWith` | `StartsWithEvaluator` | Case-insensitive prefix match |
@@ -850,8 +963,6 @@ Unsupported operators resolve to `UnsupportedOperatorEvaluator`, which never mat
 
 ::: warning ReDoS protection: per-value length cap + fail-closed
 Catastrophic `@rx` backtracking (which can freeze the PHP process) is bounded by the [per-value length cap](#per-value-length-cap): a value longer than `CoreRule::MAX_INSPECTABLE_VALUE_LENGTH` (default 2048 bytes) never reaches the regex engine - the rule fails closed instead of matching a head window. A subject that still triggers a PCRE engine error *within* the limit (invalid UTF-8 under `/u`, backtrack/recursion limit) also fails closed, so a malformed payload can never silently disable a rule.
-
-Earlier versions truncated an oversized value to an 8 KiB head and matched only that head. That left the 8 KiB head as the peak backtracking-cost point *and* let a payload evade by sitting past the head. The current fail-closed cap replaces that behavior, and its length is configurable - see [Per-Value Length Cap](#per-value-length-cap) for the trade-off between a tighter CPU bound and false-positive blocks on large legitimate values.
 :::
 
 ## Performance

@@ -33,6 +33,8 @@ final class Presets
 
     public const FAIL2BAN_RULE_NAME = 'preset.owasp-crs.fail2ban';
 
+    public const FAIL2BAN_WITHOUT_CLIENT_IP_RULE_NAME = 'preset.owasp-crs.fail2ban-without-client-ip';
+
     private function __construct()
     {
     }
@@ -69,6 +71,12 @@ final class Presets
      * from that key is blocked until the ban expires. Anomaly scores never
      * accumulate across requests.
      *
+     * A request for which no client IP resolves has no key, so the fail2ban
+     * rule skips it; the blocklist rule {@see FAIL2BAN_WITHOUT_CLIENT_IP_RULE_NAME}
+     * blocks such a request when it reaches the threshold (BlocklistMatched),
+     * without counting it. Both rules share one matcher, so the rules run at
+     * most once per request.
+     *
      * @param \Closure(CoreRuleSetMatcher): void|null $configure
      */
     public static function fail2ban(
@@ -87,6 +95,7 @@ final class Presets
                 $configure($matcher);
             }
 
+            $config->blocklists->addRule(new BlocklistRule(self::FAIL2BAN_WITHOUT_CLIENT_IP_RULE_NAME, new WithoutClientIpMatcher($matcher)));
             $config->fail2ban->addRule(new Fail2BanRule(
                 self::FAIL2BAN_RULE_NAME,
                 $threshold,

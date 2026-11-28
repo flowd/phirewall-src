@@ -35,6 +35,7 @@ export default defineConfig({
         text: 'Getting Started',
         items: [
           { text: 'Installation & Quick Start', link: '/getting-started' },
+          { text: 'Upgrading to 0.12', link: '/upgrading' },
         ]
       },
       {
@@ -55,6 +56,7 @@ export default defineConfig({
         text: 'Advanced',
         items: [
           { text: 'Architecture', link: '/advanced/architecture' },
+          { text: 'Two Readings of a Request', link: '/advanced/request-view' },
           { text: 'Performance', link: '/advanced/performance' },
           { text: 'Dynamic Throttle & Sliding Window', link: '/advanced/dynamic-throttle' },
           { text: 'Request Context', link: '/advanced/request-context' },

@@ -19,7 +19,10 @@ require __DIR__ . '/../vendor/autoload.php';
 use Flowd\Phirewall\Config;
 use Flowd\Phirewall\Config\DiagnosticsCounters;
 use Flowd\Phirewall\Config\DiagnosticsDispatcher;
+use Flowd\Phirewall\Http\RequestView;
 use Flowd\Phirewall\Middleware;
+use Flowd\Phirewall\Pattern\PatternEntry;
+use Flowd\Phirewall\Pattern\PatternKind;
 use Flowd\Phirewall\Store\InMemoryCache;
 use Nyholm\Psr7\Factory\Psr17Factory;
 use Nyholm\Psr7\Response;
@@ -43,55 +46,17 @@ $config->enableResponseHeaders();
 // Rule 1: Block known vulnerability scanners by User-Agent
 // -----------------------------------------------------------------------------
 
-$scannerUserAgents = [
-    'sqlmap',           // SQL injection scanner
-    'nikto',            // Web server scanner
-    'nmap',             // Network scanner
-    'masscan',          // Port scanner
-    'burp',             // Burp Suite
-    'dirbuster',        // Directory brute-forcer
-    'gobuster',         // Directory brute-forcer
-    'wfuzz',            // Web fuzzer
-    'ffuf',             // Fast web fuzzer
-    'nuclei',           // Vulnerability scanner
-    'zap',              // OWASP ZAP
-    'acunetix',         // Commercial scanner
-    'nessus',           // Vulnerability scanner
-    'openvas',          // Vulnerability scanner
-    'w3af',             // Web application attack framework
-    'arachni',          // Web scanner
-    'skipfish',         // Google's scanner
-    'whatweb',          // Web fingerprinting
-    'wpscan',           // WordPress scanner
-    'joomscan',         // Joomla scanner
-    'droopescan',       // CMS scanner
-];
-
-$config->blocklists->add('scanner-ua', function (ServerRequestInterface $serverRequest) use ($scannerUserAgents): bool {
-    $ua = strtolower($serverRequest->getHeaderLine('User-Agent'));
-
-    if ($ua === '') {
-        return false;  // Handled by separate rule
-    }
-
-    foreach ($scannerUserAgents as $scannerUserAgent) {
-        if (str_contains($ua, $scannerUserAgent)) {
-            return true;
-        }
-    }
-
-    return false;
-});
+// Built-in list of attack tools (sqlmap, nikto, nmap, burp suite, nuclei, ...),
+// matched case-insensitively on the User-Agent of both readings of the request.
+$config->blocklists->knownScanners('scanner-ua');
 echo "1. Scanner User-Agent blocklist configured\n";
 
 // -----------------------------------------------------------------------------
 // Rule 2: Block empty User-Agents (often bots)
 // -----------------------------------------------------------------------------
 
-$config->blocklists->add('empty-ua', function (ServerRequestInterface $serverRequest): bool {
-    $ua = $serverRequest->getHeaderLine('User-Agent');
-    return $ua === '' || trim($ua) === '';
-});
+// A missing or empty User-Agent header.
+$config->blocklists->suspiciousHeaders('empty-ua', ['User-Agent']);
 echo "2. Empty User-Agent blocklist configured\n";
 
 // -----------------------------------------------------------------------------
@@ -152,23 +117,16 @@ $scannerPaths = [
     '/webshell',
 ];
 
-$config->blocklists->add('scanner-paths', function (ServerRequestInterface $serverRequest) use ($scannerPaths): bool {
-    $path = strtolower($serverRequest->getUri()->getPath());
-
-    foreach ($scannerPaths as $scannerPath) {
-        if (str_starts_with($path, $scannerPath) || $path === $scannerPath) {
-            return true;
-        }
-    }
-
-    // Match the .git directory itself, not paths that merely start with it (e.g. /.github).
-    if (preg_match('#/\.git($|/)#', $path) === 1) {
-        return true;
-    }
-
-    // Also check for backup file extensions
-    return (bool) preg_match('/\.(bak|backup|old|orig|save|swp|~)$/i', $path);
-});
+// Pattern entries match the normalised path of both readings of the request
+// (PSR-7 path and REQUEST_URI), so `/%2eenv` is caught like `/.env`.
+$config->blocklists->patternBlocklist('scanner-paths', [
+    // Any path starting with one of the probes above, case-insensitively.
+    new PatternEntry(PatternKind::PATH_REGEX, '#^(?:' . implode('|', array_map(static fn(string $scannerPath): string => preg_quote($scannerPath, '#'), $scannerPaths)) . ')#i'),
+    // The .git directory itself, not paths that merely start with it (e.g. /.github).
+    new PatternEntry(PatternKind::PATH_REGEX, '#/\.git($|/)#i'),
+    // Backup file extensions.
+    new PatternEntry(PatternKind::PATH_REGEX, '/\.(bak|backup|old|orig|save|swp|~)$/i'),
+]);
 echo "3. Scanner path blocklist configured (" . count($scannerPaths) . " paths)\n";
 
 // -----------------------------------------------------------------------------
@@ -176,9 +134,7 @@ echo "3. Scanner path blocklist configured (" . count($scannerPaths) . " paths)\
 // -----------------------------------------------------------------------------
 
 $config->blocklists->add('suspicious-patterns', function (ServerRequestInterface $serverRequest): bool {
-    $uri = $serverRequest->getUri()->getPath() . '?' . $serverRequest->getUri()->getQuery();
-
-    $suspiciousPatterns = [
+    $attackPatterns = [
         // Shell commands
         '/etc/passwd',
         '/etc/shadow',
@@ -196,12 +152,15 @@ $config->blocklists->add('suspicious-patterns', function (ServerRequestInterface
         // Path traversal (basic)
         '../../../',
         '..%2f..%2f',
-        '....//....//​',
+        '....//....//',
     ];
 
-    foreach ($suspiciousPatterns as $suspiciouPattern) {
-        if (str_contains(strtolower($uri), $suspiciouPattern)) {
-            return true;
+    // Path and query of the PSR-7 request, and REQUEST_URI when it differs.
+    foreach (RequestView::of($serverRequest)->targets() as $target) {
+        foreach ($attackPatterns as $attackPattern) {
+            if (str_contains(strtolower($target), $attackPattern)) {
+                return true;
+            }
         }
     }
 

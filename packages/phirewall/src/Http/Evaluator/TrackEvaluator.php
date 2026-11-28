@@ -23,7 +23,7 @@ final readonly class TrackEvaluator implements EvaluatorInterface
 
         foreach ($evaluationContext->config->tracks->rules() as $trackRule) {
             $name = $trackRule->name();
-            $match = $this->matchWithClientIpResolver($trackRule->filter(), $serverRequest, $defaultIpResolver);
+            $match = $this->matchWithClientIpResolver($trackRule->filter(), $serverRequest, $defaultIpResolver, permissive: false);
             if ($match->isMatch()) {
                 $key = $evaluationContext->config->resolveKey($trackRule->keyExtractor(), $serverRequest);
                 if ($key !== null) {

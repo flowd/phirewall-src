@@ -17,6 +17,7 @@ use Flowd\Phirewall\Tests\Support\TemporaryFiles;
 use Nyholm\Psr7\ServerRequest;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\ServerRequestInterface;
+use Psr\Http\Message\UriInterface;
 
 final class SnapshotBlocklistMatcherTest extends TestCase
 {
@@ -278,6 +279,31 @@ final class SnapshotBlocklistMatcherTest extends TestCase
      * so a fail-closed firewall blocks on the engine error while the fail-open
      * default passes the request.
      */
+    /**
+     * A library that is not strict may give a header as one value instead of
+     * a list of lines. Header and request patterns read it as one line, as
+     * {@see \Flowd\Phirewall\Http\RequestView} does.
+     */
+    public function testAHeaderGivenAsOneValueIsMatchedByHeaderAndRequestPatterns(): void
+    {
+        $serverRequest = $this->createConfiguredStub(ServerRequestInterface::class, [
+            'getUri' => $this->createConfiguredStub(UriInterface::class, ['getPath' => '/a', 'getQuery' => '']),
+            'getMethod' => 'GET',
+            'getHeaders' => ['User-Agent' => 'curl/8', 'X-Count' => 3, 'X-None' => null],
+            'getQueryParams' => [],
+            'getCookieParams' => [],
+            'getServerParams' => ['REMOTE_ADDR' => '192.0.2.1'],
+        ]);
+        $matches = static fn(PatternEntry $patternEntry): bool => (new SnapshotBlocklistMatcher(new InMemoryPatternBackend([$patternEntry])))
+            ->match($serverRequest)
+            ->isMatch();
+
+        $this->assertTrue($matches(new PatternEntry(PatternKind::HEADER_REGEX, '/^curl\//', target: 'User-Agent')));
+        $this->assertTrue($matches(new PatternEntry(PatternKind::HEADER_EXACT, '3', target: 'X-Count')));
+        $this->assertTrue($matches(new PatternEntry(PatternKind::REQUEST_REGEX, '/^\/a\nuser-agent:curl\/8\nx-count:3$/')));
+        $this->assertFalse($matches(new PatternEntry(PatternKind::REQUEST_REGEX, '/x-none:/')), 'A header without a value adds no line.');
+    }
+
     public function testFirewallInjectsFailurePolicyIntoPatternBlocklist(): void
     {
         $failClosedConfig = new Config(new InMemoryCache());
