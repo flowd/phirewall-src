@@ -1,12 +1,17 @@
-import { defineConfig } from 'vitepress'
+import { defineConfigWithTheme, type DefaultTheme } from 'vitepress'
+import type { BuildVersion } from './theme/versions.ts'
+import { buildVersion, docsBase, editLink, versioningConfig } from './versioning.ts'
 
-export default defineConfig({
+export default defineConfigWithTheme<DefaultTheme.Config & { versioning: BuildVersion }>({
+  // base, sitemap and head tags of this build, see versioning.ts
+  ...versioningConfig,
+
   lang: 'en-US',
   title: 'Phirewall',
   description: 'Protect your PHP application with a single middleware',
 
   head: [
-    ['link', { rel: 'icon', href: '/logo.svg' }],
+    ['link', { rel: 'icon', href: `${docsBase}logo.svg` }],
   ],
 
   appearance: true, // allow user to toggle light/dark
@@ -23,12 +28,11 @@ export default defineConfig({
       {
         text: 'Flowd GmbH',
         link: 'https://flowd.de'
-      },
-      {
-        text: 'v0.10.0',
-        link: 'https://github.com/flowd/phirewall/releases/tag/0.10.0'
       }
     ],
+
+    // read by the version switcher and the banner (theme/VersionSwitcher.vue, VersionBanner.vue)
+    versioning: buildVersion,
 
     sidebar: [
       {
@@ -91,7 +95,9 @@ export default defineConfig({
     ],
 
     footer: {
-      message: 'Dual licensed under LGPL-3.0-or-later and proprietary. | <a href="/imprint">Legal Notice (Imprint)</a>',
+      // the imprint at the root of the site, also from the build of an older line (raw HTML gets
+      // no base); target="_self" keeps the VitePress router out, see theme/VersionSwitcher.vue
+      message: 'Dual licensed under LGPL-3.0-or-later and proprietary. | <a href="/imprint.html" target="_self">Legal Notice (Imprint)</a>',
       copyright: 'Built by <a href="https://flowd.de" target="_blank" rel="noopener noreferrer">Flowd GmbH<span class="visually-hidden"> (opens in new tab)</span></a>'
     },
 
@@ -99,9 +105,7 @@ export default defineConfig({
       provider: 'local'
     },
 
-    editLink: {
-      pattern: 'https://github.com/flowd/phirewall-docs/edit/main/docs/:path'
-    }
+    editLink
   },
 
   markdown: {
