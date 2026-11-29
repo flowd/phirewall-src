@@ -1,0 +1,57 @@
+# Server configuration of the production image of the docs site (see Dockerfile next to this file).
+# It serves the tree that bin/build-docs assembles: the newest release line at /, every line at
+# /X.Y/, main at /next/. cleanUrls is off, so pages are requested with their .html name.
+{
+	admin off
+	persist_config off
+	auto_https off
+	# no certificates: nothing in the (read-only) storage to check or clean
+	storage_check off
+	storage_clean_interval off
+	# docker stop waits 10 seconds before SIGKILL
+	grace_period 5s
+	# plain HTTP behind a TLS proxy: HTTP/1.1 and cleartext HTTP/2
+	servers {
+		protocols h1 h2c
+	}
+}
+
+:8080 {
+	root * /srv
+	encode zstd gzip
+
+	# The pages run inline scripts (appearance, platform) and carry inline styles (code
+	# highlighting), so a Content-Security-Policy would need 'unsafe-inline': none is sent.
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		# HTML, versions.json, pages.json, sitemap.xml: revalidated with ETag and Last-Modified
+		?Cache-Control no-cache
+	}
+	# File names under assets/ carry a content hash.
+	@assets path_regexp ^/(?:[0-9]+\.[0-9]+/|next/)?assets/
+	header @assets Cache-Control "public, max-age=31536000, immutable"
+
+	# Probe for the container orchestrator.
+	handle /healthz {
+		respond "ok" 200
+	}
+
+	handle {
+		file_server {
+			hide .*
+		}
+	}
+
+	# An unknown path under a release line gets the 404 page of that line, everything else the
+	# 404 page at the root. The status stays 404.
+	handle_errors 404 {
+		header Cache-Control no-cache
+		@line path_regexp line ^/([0-9]+\.[0-9]+|next)/
+		rewrite @line /{re.line.1}/404.html
+		rewrite * /404.html
+		file_server
+	}
+}

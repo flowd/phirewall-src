@@ -1,0 +1,46 @@
+name: Docs Image Scan
+
+# Scans the published docs image (latest) for known vulnerabilities between its builds. The run
+# fails when one of severity HIGH or CRITICAL has a fix: the fix arrives as a Dependabot update
+# of the base image in docs-site/docker/production/Dockerfile, its merge pushes a new image.
+on:
+  schedule:
+    # Mondays at 05:30 UTC
+    - cron: '30 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  scan:
+    name: Scan the docs image
+    if: ${{ !github.event.repository.fork }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Image name
+        id: image
+        run: echo "ref=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/phirewall-docs:latest" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to the GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull the image
+        env:
+          IMAGE: ${{ steps.image.outputs.ref }}
+        run: docker pull "$IMAGE"
+
+      - name: Scan the image
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: ${{ steps.image.outputs.ref }}
+          only-fixed: true
+          severity-cutoff: high
+          fail-build: true
+          output-format: table

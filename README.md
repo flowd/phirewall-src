@@ -64,6 +64,7 @@ packages/                   one directory per Composer package (src, tests, exam
 docs-site/                  documentation site (VitePress, pnpm)
 bin/release                 prepares a release and opens the release pull request
 bin/monorepo-merge          regenerates the root composer.json from the packages
+bin/build-docs              builds the docs site of every release line
 .github/workflows/          CI, scheduled updates, release and split
 composer.json               root package: replaces all packages, holds the shared dev tools
 monorepo-builder.php        configuration of symplify/monorepo-builder
@@ -97,7 +98,34 @@ Rector, PHP-CS-Fixer and PHPStan are configured once at the root (`rector.php`, 
 Examples and the Infection run expect `vendor/` inside the package. To run one locally, link the root
 directory temporarily: `ln -s ../../vendor packages/<package>/vendor` (the CI does the same, never commit it).
 
-Docs: `cd docs-site && pnpm install && pnpm dev`, or use `docs-site/compose.yaml`.
+Docs: `cd docs-site && pnpm install && pnpm dev`, or use `docs-site/compose.yaml`. Both serve the working
+tree at `/`, without version banner or sitemap.
+
+**Docs versions.** The site has one build per release line: the newest line at `/` and at `/X.Y/`, every
+older line from 0.11 on at `/X.Y/`, `main` at `/next/`. `bin/build-docs` builds them from the tags and
+branches of the repository, each with the dependencies locked in its ref, and assembles them with
+`versions.json` (read by the version switcher) in `docs-site/docs/.vitepress/dist`. It never uses the
+working tree: `--dry-run` prints which ref each path is built from, `--only X.Y` builds one line, and any
+static server on the output shows the result. A line is built from its maintenance branch `X.Y` if that
+contains the newest tag of the line, otherwise from that tag. A docs change on `main` appears under `/next/`
+at once and at `/` with the next release, unless the newest line has a maintenance branch. A docs fix for
+an older line is a pull request into its maintenance branch; an older line without one shows the docs of
+its last tag. A ref
+needs `docs-site/docs/.vitepress/versioning.ts` to be built under `/X.Y/`: a new maintenance branch created
+from a release tag has it, the branch `0.11` received it by hand.
+
+**Docs image.** `ghcr.io/flowd/phirewall-docs` serves the assembled tree of all release lines with Caddy,
+for `linux/amd64` and `linux/arm64`. It holds the Caddy binary, its configuration and the static files, no
+shell, and runs as user 65532 on port 8080 with a read-only root filesystem:
+`docker run --read-only -p 8080:8080 ghcr.io/flowd/phirewall-docs`. `/healthz` answers 200 for a probe.
+`.github/workflows/docs.yml` builds and pushes it after every build of the tree: a docs push to `main`, a
+release, a push to a maintenance branch, a manual run. Every image is the whole site as of its build, so the
+tags are a build tag `YYYYMMDD-HHMM-<commit>`, `latest` for the newest build, and `X.Y.Z` when a release
+started the build. A pull request builds and tests the image without pushing it. To build it locally, run
+`bin/build-docs` and then `docker build -f docs-site/docker/production/Dockerfile -t phirewall-docs docs-site`.
+Dependabot proposes updates of the Caddy base image (tag and digest), the docs toolchain and the GitHub
+Actions every Monday, and merging one pushes a new image; a weekly scan of `latest` fails on a known
+vulnerability that has a fix.
 
 ## Releases
 
@@ -117,7 +145,6 @@ creates `release/X.Y.Z` with one commit that
 - moves the `dev-main` branch alias of all packages to the next minor (`X.(Y+1).x-dev`),
 - renames `## Unreleased` in each `CHANGELOG.md` to `## X.Y.Z - <date>`,
 - regenerates the root `composer.json` and validates the packages,
-- sets the version in the docs site navigation to `vX.Y.Z` (releases from `main` only),
 
 then pushes the branch and opens the pull request with a table of what changed per package (informational
 only). `bin/release --no-push` stops after the commit. The first release needs an explicit version, and
@@ -132,7 +159,9 @@ Merging the pull request (any merge method) runs `.github/workflows/release.yml`
 2. checks that the `dev-main` branch alias of all packages is `X.(Y+1).x-dev`, as `bin/release` sets it, and
    tags the merge commit `X.Y.Z`,
 3. calls `split.yml`, which pushes every `packages/<name>` as a snapshot commit plus the tag to its mirror,
-4. creates the GitHub release with generated notes.
+4. creates the GitHub release with generated notes,
+5. calls `docs.yml`, which rebuilds the docs site of all release lines with `bin/build-docs` (after a
+   release from a maintenance branch, `docs.yml` of `main` does that on its own).
 
 Packagist picks the new tag up from the mirrors. The mirrors only receive release tags, so Packagist offers
 released versions but no `dev-main`.

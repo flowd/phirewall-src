@@ -26,8 +26,6 @@
 #   - the dev-main branch alias of all packages (next minor, e.g. 0.12.x-dev)
 #   - "## Unreleased" in a CHANGELOG.md becomes "## X.Y.Z - <date>"
 #   - the root composer.json, regenerated with bin/monorepo-merge
-#   - the version in the navigation of the docs site (only from main, the docs site
-#     documents main)
 #
 # The per-package diff since the last tag is informational only: all packages are released
 # together, so an unchanged package still gets the new tag.
@@ -176,21 +174,6 @@ CONSTRAINT=">=${major}.${minor} <${UPPER_BOUND}"
 NEXT_ALIAS="${major}.$((minor + 1)).x-dev"
 RELEASE_BRANCH="release/${VERSION}"
 
-# The version entry in the navigation of the docs site: text 'vX.Y.Z', link to the release tag.
-# Only a release from main updates it. Without the entry the file is reported, left untouched.
-DOCS_CONFIG="docs-site/docs/.vitepress/config.ts"
-DOCS_TEXT_RE="text: 'v[0-9]+\.[0-9]+\.[0-9]+'"
-DOCS_LINK_RE="/releases/tag/[0-9]+\.[0-9]+\.[0-9]+'"
-DOCS_UPDATE=0
-if [[ -n "$LINE" ]]; then
-    DOCS_NAV="left untouched on the maintenance branch ${LINE}"
-elif grep -Eq "$DOCS_TEXT_RE" "$DOCS_CONFIG" 2>/dev/null && grep -Eq "$DOCS_LINK_RE" "$DOCS_CONFIG"; then
-    DOCS_UPDATE=1
-    DOCS_NAV="${DOCS_CONFIG} -> v${VERSION}"
-else
-    DOCS_NAV="${DOCS_CONFIG} has no version entry, left untouched"
-fi
-
 git rev-parse --verify --quiet "refs/heads/${RELEASE_BRANCH}" >/dev/null \
     && die "branch ${RELEASE_BRANCH} already exists locally"
 
@@ -222,7 +205,6 @@ echo
 
 info "Constraint between the packages: ${CONSTRAINT}"
 info "Branch alias of dev-main after the release: ${NEXT_ALIAS}"
-info "Docs navigation: ${DOCS_NAV}"
 info "Release branch: ${RELEASE_BRANCH}, to be merged into ${BASE_BRANCH}"
 
 if (( DRY_RUN )); then
@@ -260,14 +242,6 @@ for changelog in packages/*/CHANGELOG.md; do
         echo "Changelog: ${changelog} has no '## Unreleased' section, left untouched"
     fi
 done
-
-if (( DOCS_UPDATE )); then
-    tmp="$(mktemp)"
-    sed -E -e "s#${DOCS_TEXT_RE}#text: 'v${VERSION}'#" -e "s#${DOCS_LINK_RE}#/releases/tag/${VERSION}'#" "$DOCS_CONFIG" > "$tmp"
-    mv "$tmp" "$DOCS_CONFIG"
-    git add "$DOCS_CONFIG"
-fi
-echo "Docs navigation: ${DOCS_NAV}"
 
 # Regenerate the root composer.json and make sure all packages agree.
 bin/monorepo-merge >/dev/null

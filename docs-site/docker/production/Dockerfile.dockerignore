@@ -1,0 +1,4 @@
+# Build context of the production image (docs-site): the built site and the Caddyfile only.
+*
+!docs/.vitepress/dist/
+!docker/production/Caddyfile
