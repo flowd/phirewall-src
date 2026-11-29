@@ -22,7 +22,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # An explicitly requested tag skips the up-to-date check: a manual
       # dispatch may deliberately re-import the current version, e.g. after
@@ -83,7 +83,7 @@ jobs:
       # would abort the job on a failure and the update would never surface as a PR.
       - name: Create pull request
         if: steps.gate.outputs.up_to_date != 'true'
-        uses: peter-evans/create-pull-request@v7
+        uses: peter-evans/create-pull-request@v8
         with:
           branch: crs-update/${{ steps.manifest.outputs.version }}
           commit-message: 'Update OWASP CRS to ${{ steps.manifest.outputs.version }}'
