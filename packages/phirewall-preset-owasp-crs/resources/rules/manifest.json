@@ -1,10 +1,10 @@
 {
-    "crsVersion": "v4.30.0",
-    "importedAt": "2026-11-09T13:09:14+00:00",
+    "crsVersion": "v4.31.0",
+    "importedAt": "2026-12-07T15:54:10+00:00",
     "ruleCountsByParanoiaLevel": {
         "1": 115,
-        "2": 63,
-        "3": 25,
+        "2": 62,
+        "3": 26,
         "4": 5
     },
     "ruleCountsBySeverity": {
@@ -13,10 +13,10 @@
         "WARNING": 10
     },
     "droppedRuleCounts": {
-        "chained": 52,
-        "nonBlocking": 151,
-        "unparseable": 15,
-        "unsupportedOperator": 36,
+        "chained": 55,
+        "nonBlocking": 169,
+        "unparseable": 16,
+        "unsupportedOperator": 23,
         "unsupportedVariables": 5
     },
     "sourceFiles": [
@@ -45,10 +45,8 @@
         "lfi-os-files.data",
         "php-variables.data",
         "restricted-files.data",
-        "scanners-user-agents.data",
         "ssrf-no-scheme.data",
         "ssrf.data",
-        "unix-shell.data",
-        "windows-powershell-commands.data"
+        "unix-shell.data"
     ]
 }
