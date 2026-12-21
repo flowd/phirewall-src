@@ -117,7 +117,7 @@ jobs:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # bin/release moves the dev-main branch alias of every package to the next minor, so
       # the commit has to declare X.(Y+1).x-dev for release X.Y.Z. A maintenance branch keeps
